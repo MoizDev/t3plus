@@ -17,18 +17,19 @@ import {
   shownBotPrefs,
 } from "./bots.js";
 import { LOOK, applyComposerTheme, dropLook, measureBackdropAnchor, setLook, syncBackdropHosts, syncComposerSurfaces } from "./composer.js";
-import { botMetaText, botPreviewText, botSubagents, threadIdFromKey, threadSpend } from "./botFeed.js";
-import { BOT_FEED_POLL_MS, BOT_LIMITS, DEFAULT_BOT_MARKER, DOM_CHECK_THROTTLE_MS, HOME_FEED_POLL_MS, SAMPLE_IMAGE_LIGHT_PATH, SAMPLE_IMAGE_PATH, STORAGE_KEYS, T3_ATTRS, T3_CLASSES, T3_SELECTORS, T3PLUS, USAGE_ROUTE } from "./config.js";
+import { botFolders, botMetaText, botPreviewText, botSettled, botSubagents, threadIdFromKey, threadSpend } from "./botFeed.js";
+import { BOT_COLORS, BOT_FEED_POLL_MS, BOT_LIMITS, DEFAULT_BOT_MARKER, DOM_CHECK_THROTTLE_MS, HOME_FEED_POLL_MS, SAMPLE_IMAGE_LIGHT_PATH, SAMPLE_IMAGE_PATH, STORAGE_KEYS, T3_ATTRS, T3_CLASSES, T3_SELECTORS, T3PLUS, USAGE_ROUTE } from "./config.js";
 import { createHomeView } from "./homeWidgets.js";
 import { createUsageDither } from "./usageDither.js";
 import { createDemoMode } from "./demoMode.js";
 import { hasPool, providerKind } from "./homeData.js";
 import { createDomWatcher } from "./domWatcher.js";
+import { createNavigation } from "./navigation.js";
 import { computeComposerTheme } from "./gradient.js";
 import { DITHER_CELL_CSS } from "./backdropRenderer.js";
 import { dataUrlToBlob, prepareImageFile } from "./imageStore.js";
-import { defaultSettings, newWriteId, normalizeSettings } from "./settings.js";
-import { findSidebarInner, scanSidebar, threadKeyFromPath } from "./sidebar.js";
+import { defaultSettings, inUse, newWriteId, normalizeSettings } from "./settings.js";
+import { findSidebarInner, readThreadContent, scanSidebar, threadKeyFromPath } from "./sidebar.js";
 import { threadProjectColor } from "./projectColor.js";
 import { stopSprites } from "./spriteClock.js";
 import { assignBotShapes, setBotStyle } from "./botArt.js";
@@ -53,6 +54,7 @@ import {
   setScopeValues,
   SCOPED_PATHS,
 } from "./settingsScopes.js";
+import { createSettledSearch } from "./settledSearch.js";
 import { BOT_STATUS, STATUS_BOT_COLORS, STATUS_ICON, STATUS_WORDS, buildStatusModel, createStatusView, normalizeViewState } from "./statusView.js";
 
 /** The settings groups Reset puts back: the appearance (background and glass). */
@@ -154,9 +156,8 @@ export function createT3Plus(deps) {
     return assetUrl(SAMPLE_IMAGE_PATH);
   }
 
-  /** Bots for the Settings list: every bot seen in the sidebar plus any with saved settings. */
-  function botsForPanel() {
-    const marker = DEFAULT_BOT_MARKER;
+  /** The loader needs the keys too, but never the bots' names, previews or artwork. */
+  function panelBotKeys() {
     // The bots in the sidebar now, the most recently seen ones (Settings has no
     // sidebar), and any with saved settings or turned on by hand. With every
     // thread a bot by default, all ever seen would be a long list.
@@ -169,8 +170,18 @@ export function createT3Plus(deps) {
       .map(([key]) => key);
     const prefsKeys = Object.keys(state.botPrefs).filter((k) => state.manualBots[k] !== false);
     const keys = new Set([...state.bots.map((b) => b.key), ...recent, ...prefsKeys, ...Object.keys(state.manualBots).filter((k) => state.manualBots[k] === true)]);
-    const live = new Map(state.bots.map((b) => [b.key, b]));
-    return [...keys].sort().map((key) => {
+    return [...keys].sort();
+  }
+  // A slider, a color preview or a save acknowledgment changes none of the bot list.
+  let panelBots = null;
+  function botsForPanel() {
+    const { bots, knownBots, manualBots, botPrefs, botFeed, settings } = state;
+    const from = [bots, knownBots, manualBots, botPrefs, botFeed, settings.sidebar.botsDefault, settings.sidebar.botStyle,
+      profilesOn() ? deps.profiles.state : null, demoOn()];
+    if (panelBots && from.every((value, i) => value === panelBots.from[i])) return panelBots.list;
+    const marker = DEFAULT_BOT_MARKER;
+    const live = new Map(bots.map((b) => [b.key, b]));
+    const list = panelBotKeys().map((key) => {
       // A bot in the sidebar keeps its name after Forget (which clears what was stored).
       const title = state.knownBots[key]?.title ?? (live.has(key) ? knownBotTitle(live.get(key).thread.title) : "");
       const titleLabel = parseBotTitle(title, marker)?.label ?? ((state.manualBots[key] ?? state.settings.sidebar.botsDefault) ? title : "");
@@ -183,11 +194,29 @@ export function createT3Plus(deps) {
         const entry = state.botFeed?.entries.get(threadIdFromKey(key));
         const meta = entry ? [entry.model, entry.computer && demo.label("machine", entry.computer)].filter(Boolean).join(" · ") : "";
         const preview = botPreviewText(state.botFeed, key) ? demo.label("botMessage", key) : "";
-        return { key, title: label, titleLabel: label, projectColor, prefs, view, preview, meta };
+        return { key, title: label, titleLabel: label, projectColor, prefs, view, preview, meta, ...filterFacts(key, live.get(key)) };
       }
       const view = resolveBotPresentation({ key, titleLabel, projectColor }, prefs);
-      return { key, title, titleLabel, projectColor, prefs, view, preview: botPreviewText(state.botFeed, key), meta: botMetaText(state.botFeed, key) };
+      return { key, title, titleLabel, projectColor, prefs, view, preview: botPreviewText(state.botFeed, key), meta: botMetaText(state.botFeed, key), ...filterFacts(key, live.get(key)) };
     });
+    panelBots = { from, list };
+    return list;
+  }
+  /**
+   * What Settings' list filters a bot by: its profile (null: in every profile, as a thread
+   * out of any folder is, or profiles off) and whether T3 has it settled (from the feed,
+   * else its row on T3's Settled shelf).
+   */
+  function filterFacts(key, bot) {
+    const shelf = bot?.thread?.parent ?? "";
+    const settled = botSettled(state.botFeed, key) ?? (shelf === "shelf:settled");
+    if (!profilesOn()) return { profile: null, settled };
+    const profiles = deps.profiles.state;
+    // The folder its row is in, or was last seen in; else its project's, as the feed has it
+    // (the one a profile names first: T3 keys a folder by its repository or its path).
+    const folders = botFolders(state.botFeed, key);
+    const folder = bot?.thread?.folderKey ?? state.knownBots[key]?.folderKey ?? folders.find((k) => Object.hasOwn(profiles.projects, k)) ?? folders[0] ?? null;
+    return { profile: folder === null ? null : profileOf(profiles, folder), settled };
   }
 
   // ---------- Profiles and machines: which settings are drawn ----------
@@ -213,7 +242,7 @@ export function createT3Plus(deps) {
     if (!isBaseScope(state.editScope)) checkEditScope();
     const scope = drawnScope();
     drawnKey = scopeKey(scope);
-    state.settings = resolveSettings(state.base, state.scopes, scope);
+    state.settings = inUse(resolveSettings(state.base, state.scopes, scope));
     warmSoon(); // a look may have changed: the other profiles' glows too
   }
   /** After a change of profile, machine or page: drawn again when the settings in use changed. */
@@ -336,6 +365,7 @@ export function createT3Plus(deps) {
   function render() {
     if (stopped) return;
     const s = state.settings;
+    doc.documentElement.toggleAttribute(T3PLUS.fastAttr, !s.general.profilesOnly);
     setBotStyle(s.sidebar.botStyle);
     state.imageUrl = resolveImageUrl();
     applyComposerTheme(doc, computeComposerTheme(s, state.imageUrl, sampleLightUrl()));
@@ -361,9 +391,10 @@ export function createT3Plus(deps) {
       const known = state.knownBots[bot.key];
       const title = knownBotTitle(bot.thread.title);
       // The project color is kept too, so Settings can draw the bot when its row is not on screen.
-      if (known?.title !== title || (bot.projectColor && known?.projectColor !== bot.projectColor)) {
+      const folderKey = bot.thread.folderKey ?? known?.folderKey ?? null;
+      if (known?.title !== title || (bot.projectColor && known?.projectColor !== bot.projectColor) || (folderKey && known?.folderKey !== folderKey)) {
         next ??= { ...state.knownBots };
-        next[bot.key] = { title, seenAt: Date.now(), ...(bot.projectColor ?? known?.projectColor ? { projectColor: bot.projectColor ?? known.projectColor } : {}) };
+        next[bot.key] = { title, seenAt: Date.now(), ...(bot.projectColor ?? known?.projectColor ? { projectColor: bot.projectColor ?? known.projectColor } : {}), ...(folderKey ? { folderKey } : {}) };
       }
     }
     if (!next) return;
@@ -399,19 +430,27 @@ export function createT3Plus(deps) {
       (!profiles || folderKey === null || profileOf(profiles, folderKey) === shownProfile ? shown : hidden).push(bot);
     }
     const ordered = hidden.length ? [...shown, ...hidden] : bots;
-    const signature = [openKey, shownProfile, ...ordered.map((b) => `${b.key}|${b.status}|${b.statusLabel}`)].join("\n");
+    // On t3+'s Settings page, the bots its list shows too (whether each is settled, its
+    // project, its latest message), after the ones on screen.
+    const listed = settingsOpen() ? panelBotKeys() : [];
+    const signature = [openKey, shownProfile, ...ordered.map((b) => `${b.key}|${b.status}|${b.statusLabel}`), ...listed].join("\n");
     if (signature === botSignature) return;
     botSignature = signature;
+    // The loader already refreshes when the set of threads changes. A job
+    // starting or finishing also changes the preview even with the same keys.
+    const statuses = new Map(bots.map((b) => [b.key, b.statusLabel]));
+    const refresh = bots.some((b) => botStatuses.has(b.key) && botStatuses.get(b.key) !== b.statusLabel);
+    botStatuses = statuses;
     // The desktop loader publishes the bot feed (latest message, subagents) for these threads.
     try {
       // The open thread too, bot or not: the details card shows its spend.
       // Most wanted first (the loader's feed has a cap): the open thread, then the bots top down.
-      win.__t3plusTell?.("bots", { keys: [...new Set([...(openKey ? [openKey] : []), ...ordered.map((b) => b.key)])] });
+      win.__t3plusTell?.("bots", { keys: [...new Set([...(openKey ? [openKey] : []), ...ordered.map((b) => b.key), ...listed])], refresh });
     } catch {
       // no loader (the Chrome extension)
     }
     // The open thread's spend (thread details) comes from the same feed, bots or not.
-    if (bots.length || openKey) queueBotFeed();
+    if (bots.length || openKey || listed.length) queueBotFeed();
   }
 
   // The prefs bots are drawn with outside the Status view (T3's list, the breadcrumb, hover
@@ -463,25 +502,109 @@ export function createT3Plus(deps) {
     return row ? ((demo.active ? demo.realText(folderName(row)) : folderName(row).textContent) ?? "").trim() : "";
   };
 
+  // Most changes are outside the list. Keep its snapshot until T3 changes a row
+  // or one of the settings that determines its appearance changes. The document
+  // watcher already reports insertions/removals. React can also edit the same
+  // text node, badge or aria-label in place without a single childList record.
+  let sidebarDirty = true;
+  let rowPositions = new WeakMap();
+  const changedRows = new Set();
+  function dirtyRow(el, attr) {
+    if (sidebarDirty) return;
+    const row = el?.closest(T3_SELECTORS.sidebarRow);
+    if (!rowPositions.has(row) || attr === T3_ATTRS.sidebarRow || attr === T3_ATTRS.sidebarParent || attr === T3_ATTRS.threadItem) {
+      sidebarDirty = true;
+    } else {
+      changedRows.add(row);
+    }
+  }
+  let sidebarInputs = null;
+  let botOrderInputs = null;
+  let rowObserver = null;
+  function onBadgeLoad(event) {
+    if (event.target.tagName === "IMG" && !event.target.closest(`[${T3PLUS.ownedAttr}]`)) {
+      sidebarDirty = true;
+      watcher.schedule();
+    }
+  }
+  function rowChanges(records) {
+    const changes = records.filter(({ target, attributeName }) => {
+      const el = target.nodeType === 1 ? target : target.parentElement;
+      if (!el || el.closest(`[${T3PLUS.ownedAttr}]`)) return false;
+      if (attributeName !== T3_ATTRS.threadItem && attributeName !== T3_ATTRS.sidebarRow &&
+          !el.closest(T3_SELECTORS.sidebarRow + ", " + T3_SELECTORS.threadItem + ", " + T3_SELECTORS.projectFolderItem)) return false;
+      dirtyRow(el, attributeName);
+      return true;
+    });
+    if (!changes.length) return false;
+    noteBotRowChanges(changes);
+    return true;
+  }
+  function watchRows(inner) {
+    rowObserver?.disconnect();
+    lastInner?.removeEventListener("load", onBadgeLoad, true);
+    lastInner = inner;
+    sidebarDirty = true;
+    rowPositions = new WeakMap();
+    changedRows.clear();
+    if (!inner) return;
+    inner.addEventListener("load", onBadgeLoad, true);
+    rowObserver ??= new win.MutationObserver((records) => {
+      if (rowChanges(records)) watcher.schedule();
+    });
+    rowObserver.observe(inner, {
+      subtree: true, characterData: true,
+      attributeFilter: [T3_ATTRS.sidebarRow, T3_ATTRS.sidebarParent, T3_ATTRS.threadItem, "aria-label", "aria-current", "aria-hidden", "src", "fill", "hidden", "class", "dir", "role"],
+    });
+  }
+
   function syncSidebar() {
     const inner = findSidebarInner(doc);
-    lastInner = inner;
-    if (!inner) {
-      // No sidebar list on screen (closed and unmounted, or a layout t3+ does not
-      // know): the breadcrumb still follows the open thread, from the bots seen
-      // last (T3 reuses its heading, which kept the previous bot's name and face),
-      // and the loader still hears which thread is open.
-      if (lastScan) {
+    if (inner !== lastInner) watchRows(inner);
+    const pending = rowObserver?.takeRecords();
+    if (pending?.length) rowChanges(pending);
+    const { sidebar } = state.settings;
+    const inputs = [sidebar.bots, sidebar.botsDefault, sidebar.botStyle, sidebar.statusBadges, sidebar.subagentShape,
+      sidebar.subagentColor, state.botPrefs, state.manualBots, state.botFeed, demoOn(), demo.active];
+    const repaint = !sidebarInputs || sidebarInputs.known !== state.knownBots || inputs.some((v, i) => v !== sidebarInputs.values[i]);
+    if (sidebarDirty || changedRows.size || repaint) {
+      if (inner) {
+        let local = false;
+        if (sidebarDirty || !lastScan || demo.active || demoOn()) {
+          lastScan = scanSidebar(inner, demo.active ? { textOf: demo.realText } : {});
+          rowPositions = new WeakMap();
+          lastScan.threads.forEach(({ row }, i) => rowPositions.set(row, i));
+          perf.scans += 1;
+        } else if (changedRows.size) {
+          const threads = lastScan.threads.slice();
+          for (const row of changedRows) {
+            const i = rowPositions.get(row);
+            threads[i] = { ...threads[i], ...readThreadContent(row) };
+          }
+          lastScan = { ...lastScan, threads };
+          local = !repaint;
+        }
+        paintRows(inner, lastScan, local);
+      } else if (lastScan) {
+        // Keep the names for the breadcrumb without retaining the detached list.
         state.bots = state.bots.map(withoutRows);
         lastScan = null;
       }
-      followBots(state.bots);
-      syncBreadcrumb(demoBots(state.bots));
-      return;
+      sidebarInputs = { values: inputs, known: state.knownBots }; // after rememberBots
+      sidebarDirty = false;
+      changedRows.clear();
     }
-    // Screenshot mode reads titles through its stand-ins, as T3 wrote them.
-    const scan = scanSidebar(inner, demo.active ? { textOf: demo.realText } : {});
-    lastScan = scan;
+    const order = [state.bots, routePath(), shownProfile, profilesOn() && deps.profiles.state.projects, settingsOpen(), state.knownBots, state.botPrefs, state.manualBots];
+    if (!botOrderInputs || order.some((v, i) => v !== botOrderInputs[i])) {
+      followBots(state.bots);
+      botOrderInputs = order;
+    }
+    // T3 can reuse its heading or open a popup even when no row has changed.
+    syncBreadcrumb(demoBots(state.bots));
+    syncHoverCards();
+  }
+
+  function paintRows(inner, scan, local) {
     // The machines threads run on (Settings offers each one its own settings).
     for (const thread of scan.threads) {
       if (seenDevices.size >= 16) break;
@@ -497,19 +620,26 @@ export function createT3Plus(deps) {
       return titles.get(key);
     };
     const bots = sidebar.bots ? classifyBots(scan, DEFAULT_BOT_MARKER, state.manualBots, sidebar.botsDefault, folderTitle) : [];
+    // A title gaining or losing the bot marker changes the shape assignment.
+    // Otherwise an edit to one row only needs to paint that row.
+    if (local && (bots.length !== state.bots.length || bots.some((b, i) => b.thread.row !== state.bots[i].thread.row))) local = false;
+    const updated = local ? bots.filter((b, i) => {
+      if (changedRows.has(b.thread.row)) return true;
+      b.projectColor = state.bots[i].projectColor;
+      return false;
+    }) : bots;
     // A bot wears its project's color (the badge T3 draws for the project) unless one was picked for it.
-    projectColors(scan, bots);
-    followBots(bots);
+    projectColors(scan, updated);
     state.bots = bots;
     // Dealt with the Status view's bots that T3's list does not show (syncStatus).
-    assignBotShapes(bots.map((b) => b.key).concat(statusDraw.bots));
-    const shown = demoBots(bots);
+    if (!local) assignBotShapes(bots.map((b) => b.key).concat(statusDraw.bots));
+    const shown = demoBots(updated);
     if (sidebar.bots) {
       decorateBotRows(
         doc,
-        scan,
+        local ? { threads: updated.map((bot) => bot.thread) } : scan,
         shown,
-        paintedPrefs(shown),
+        paintedPrefs(local ? bots : shown),
         (key) => (demoOn() ? demo.label("botMessage", key) : botPreviewText(state.botFeed, key)),
         // Screenshot mode: the strip's tooltip lists subagent titles, so they get stand-ins.
         (key) => {
@@ -524,9 +654,6 @@ export function createT3Plus(deps) {
       clearBotDecoration(inner);
       botsCleared.add(inner);
     }
-
-    syncBreadcrumb(shown);
-    syncHoverCards();
   }
 
   // ---------- The Status view (statusView.js) ----------
@@ -535,8 +662,14 @@ export function createT3Plus(deps) {
   // is lost; the view draws its own rows and opens a thread as T3's row would.
   let lastScan = null; // the sidebar as the last check read it
   let lastInner = null; // and where it is (syncSidebar, earlier in the same check)
+  // A search under T3's Settled shelf (settledSearch.js): the loader looks through T3's database.
+  const navigation = deps.profiles?.navigation ?? createNavigation(win, doc);
+  const pickThread = (thread, row) => navigation.request({
+    thread, row, valid: () => row.isConnected && !row.closest("[inert]"), open: () => openThread(thread),
+  });
+  const settledSearch = createSettledSearch({ doc, win, ask: (search) => tellLoader("searchSettled", search), open: pickThread });
   const statusView = createStatusView(doc, {
-    onOpen: (key) => openThread(key),
+    onOpen: pickThread,
     onCollapse: (group, collapsed) => saveView({ ...state.view, collapsed: { ...state.view.collapsed, [group]: collapsed } }),
     avatar: (el, row) => drawStatusFace(el, row, state.settings.sidebar),
   });
@@ -555,14 +688,22 @@ export function createT3Plus(deps) {
   statusToggleRow.setAttribute(T3PLUS.ownedAttr, "");
   function saveView(next) {
     state.view = normalizeViewState(next);
-    watcher.flush();
+    // A fold or a toggle affects just this list. The document watcher still
+    // delivers unrelated changes in the frame it has scheduled for them.
+    if (sidebarDirty || changedRows.size || !lastInner?.isConnected) watcher.flush();
+    else {
+      syncStatus();
+      followStatusClock();
+    }
     viewSync?.write().catch(() => {});
   }
 
   /** Opens a thread as its row in T3's list would (T3's own navigation), else by its address. */
   function openThread(key) {
     const inner = findSidebarInner(doc);
-    const item = inner && [...inner.querySelectorAll(T3_SELECTORS.threadItem)].find((el) => el.getAttribute(T3_ATTRS.threadItem) === key);
+    const item = inner && (win.CSS?.escape
+      ? inner.querySelector(`[${T3_ATTRS.threadItem}="${win.CSS.escape(key)}"]`)
+      : [...inner.querySelectorAll(T3_SELECTORS.threadItem)].find((el) => el.getAttribute(T3_ATTRS.threadItem) === key));
     const row = item?.querySelector(T3_SELECTORS.sidebarRow);
     // Inert only because the Status view hides T3's list: still T3's own navigation
     // (inert lifted for the click), not an address pushed past T3's router.
@@ -627,8 +768,7 @@ export function createT3Plus(deps) {
    * check runs about every frame while T3 streams). draw() says whether it drew anything.
    */
   function statusDrawing(view) {
-    let inputs = "";
-    let from = []; // the rest it was last built from (the feed, the profiles, the prefs...)
+    let from = [];
     let signature = "";
     // Its bots T3's list does not show (a collapsed folder's). They are dealt their shapes
     // with the sidebar's (syncSidebar): drawn here in one never dealt, a bot could change
@@ -636,17 +776,12 @@ export function createT3Plus(deps) {
     let bots = [];
     function draw(scan, profile, sidebar) {
       const profiles = profile ? deps.profiles.state : null;
+      const now = Date.now();
+      const inputs = [scan, state.threadsFeed, profiles, profile, state.view.collapsed, demoOn(), Math.floor(now / 60000),
+        sidebar.bots, sidebar.botsDefault, sidebar.statusColors, sidebar.statusBadges, sidebar.botStyle, state.botPrefs, state.manualBots, state.knownBots];
+      if (inputs.every((value, i) => value === from[i])) return false;
+      from = inputs;
       const folderTitles = new Map([...scan.folders.keys()].map((key) => [key, folderTitleIn(scan, key)]));
-      const made = [
-        scan.threads.map((t) => `${t.key}|${t.ariaLabel}|${t.parent ?? ""}|${t.current ? 1 : 0}`).join("\n"),
-        [...folderTitles].map(([key, title]) => `${key}|${title}`).join("\n"), // a renamed project too
-        Math.floor(Date.now() / 60000),
-      ].join("\u0001");
-      const looks = `${demoOn()}|${JSON.stringify(state.view.collapsed)}|${sidebar.bots}|${sidebar.botsDefault}|${sidebar.statusColors}|${sidebar.statusBadges}|${sidebar.botStyle}`;
-      const rest = [state.threadsFeed, profiles, profile, looks, state.botPrefs, state.manualBots, state.knownBots];
-      if (made === inputs && rest.every((value, i) => value === from[i])) return false;
-      inputs = made;
-      from = rest;
       const groups = buildStatusModel({
         scan,
         feed: state.threadsFeed,
@@ -673,7 +808,6 @@ export function createT3Plus(deps) {
       // same keys again cost nothing (botArt.js).
       bots = groups.flatMap((g) => (state.view.collapsed[g.id] ? [] : g.rows.filter((r) => r.bot && !r.fromList).map((r) => r.key)));
       assignBotShapes(state.bots.map((b) => b.key).concat(bots));
-      const now = Date.now();
       // Drawn again only when something shown changed (ages count by the minute); for a
       // face, whether its row is a bot (a marker added or removed changes no title shown).
       const shown = JSON.stringify([state.view.collapsed, sidebar.statusColors, sidebar.statusBadges, sidebar.botStyle, Math.floor(now / 60000), groups.map((g) => [g.id, g.rows.map((r) => [r.key, r.title, r.project, r.status, r.current, r.at, Boolean(r.bot), state.botPrefs[r.key] ?? null, state.knownBots[r.key]?.projectColor ?? null])])]);
@@ -689,7 +823,7 @@ export function createT3Plus(deps) {
       },
       /** Drawn afresh by the next draw, its bots dealt again (out of the page, or back in it). */
       reset() {
-        inputs = "";
+        from = [];
         signature = "";
         bots = [];
       },
@@ -697,11 +831,9 @@ export function createT3Plus(deps) {
   }
   const statusDraw = statusDrawing(statusView);
 
-  // ---------- A profile switch over the Status view ----------
-  // A switch slides the view as it slides T3's list (profiles.js setSlideView): the view on
-  // screen goes out as it is, and a copy of it as the next profile shows it comes in (its
-  // threads, in its own Status colors, badges and bot style). Landed, the view itself is
-  // drawn for that profile in the same frame, just as its copy was.
+  // ---------- Profile switches over the Status view ----------
+  // Clicks and shortcuts redraw the live view directly. Only a swipe needs
+  // a preview in the destination profile's own colors, badges and bot style.
   let statusHeld = false;
   const statusSlide = {
     element: () => (statusView.element.isConnected ? statusView.element : null),
@@ -709,7 +841,7 @@ export function createT3Plus(deps) {
     hold() {
       statusHeld = true;
     },
-    release() {
+    show() {
       statusHeld = false;
       if (!stopped) syncStatus();
     },
@@ -722,7 +854,7 @@ export function createT3Plus(deps) {
     const redraw = () => {
       // As the view draws it once landed (drawnScope): on t3+'s Settings page that is the
       // scope edited there, whichever profile is open.
-      sidebar = resolveSettings(state.base, state.scopes, settingsOpen() ? state.editScope : { profile: id, device: device ?? ALL }).sidebar;
+      sidebar = inUse(resolveSettings(state.base, state.scopes, settingsOpen() ? state.editScope : { profile: id, device: device ?? ALL })).sidebar;
       return Boolean(lastScan) && inBotStyle(sidebar.botStyle, () => drawing.draw(lastScan, id, sidebar));
     };
     redraw();
@@ -741,13 +873,15 @@ export function createT3Plus(deps) {
   function syncStatus() {
     const inner = lastInner?.isConnected ? lastInner : null;
     const footer = inner?.querySelector(T3_SELECTORS.sidebarFooter) ?? null;
-    const on = state.view.view === "status";
+    // Profiles only: no Status view and no button for it (the view picked is kept for later).
+    const allowed = !state.settings.general.profilesOnly;
+    const on = allowed && state.view.view === "status";
     // The button: beside the profile dots, or on a row of its own.
     const bar = footer?.querySelector(":scope > .t3plus-profiles") ?? null;
-    const home = bar ?? (footer ? statusToggleRow : null);
+    const home = allowed ? (bar ?? (footer ? statusToggleRow : null)) : null;
     if (home && statusToggle.parentElement !== home) home.append(statusToggle);
     if (!home) statusToggle.remove();
-    if (!bar && footer) {
+    if (allowed && !bar && footer) {
       if (statusToggleRow.parentElement !== footer || footer.firstElementChild !== statusToggleRow) footer.prepend(statusToggleRow);
     } else statusToggleRow.remove();
     if (statusToggle.getAttribute("aria-pressed") !== String(on)) statusToggle.setAttribute("aria-pressed", String(on));
@@ -775,7 +909,7 @@ export function createT3Plus(deps) {
     if (!statusView.element.isConnected) statusDraw.reset();
     if (statusView.element.nextElementSibling !== list || statusView.element.parentElement !== list.parentElement) list.before(statusView.element);
     if (threadsFeedDue()) refreshThreadsFeed();
-    // While a switch slides it, it goes out as it is (statusSlide).
+    // Keep the current view still during a swipe preview.
     if (statusHeld) return;
     // The open profile's threads (all of them while profiles are off).
     statusDraw.draw(scan, profilesOn() && shownProfile ? shownProfile : null, state.settings.sidebar);
@@ -794,17 +928,21 @@ export function createT3Plus(deps) {
     try {
       // A failed read keeps the copy there is, as the other feeds do (the view's clock asks again).
       const next = await deps.threadsFeed.load().catch(() => null);
-      if (!stopped && next) state.threadsFeed = next;
+      if (!stopped && next && next !== state.threadsFeed) {
+        state.threadsFeed = next;
+        if (statusView.element.isConnected) watcher.schedule();
+      }
     } finally {
       threadsLoading = false;
     }
-    if (!stopped) watcher.schedule();
   }
   let statusTimer = null;
   function followStatusClock() {
     // While the view shows: the feed's next read, and ages that grow without any change.
-    const wanted = state.view.view === "status" && !stopped;
-    if (wanted && statusTimer === null) statusTimer = win.setInterval(() => doc.visibilityState !== "hidden" && watcher.schedule(), THREADS_FEED_MS);
+    const wanted = statusView.element.isConnected && !stopped;
+    if (wanted && statusTimer === null) statusTimer = win.setInterval(() => {
+      if (!stopped && doc.visibilityState !== "hidden" && statusView.element.isConnected) timed("status", syncStatus);
+    }, THREADS_FEED_MS);
     else if (!wanted && statusTimer !== null) {
       win.clearInterval(statusTimer);
       statusTimer = null;
@@ -1007,7 +1145,7 @@ export function createT3Plus(deps) {
     if (!profilesOn()) return [];
     return deps.profiles.state.list
       .filter((p) => p.id !== shownProfile)
-      .map((p) => resolveSettings(state.base, state.scopes, { profile: p.id, device: device ?? ALL }))
+      .map((p) => inUse(resolveSettings(state.base, state.scopes, { profile: p.id, device: device ?? ALL })))
       .filter(({ composerGradient: g }) => g.enabled && g.dither && g.mode === "half-circle");
   }
   /** The glow drawn at a new pane size: the other profiles' glows are warmed at it too. */
@@ -1256,13 +1394,14 @@ export function createT3Plus(deps) {
     if (wanted.size === layoutWatched.size && [...wanted].every((el) => layoutWatched.has(el))) return;
     measureDue = true;
     layoutObserver ??= new RO((entries) => {
-      measureDue = true;
       const glowMoves = entries.filter(movesGlow).length > 0; // (every entry's size noted)
+      if (!glowMoves) return;
       // Placing the glow is a few rect reads and one transform (renders stay debounced in
       // the renderer): done for every move, also in a storm of changes (a window or panel
       // dragged), where the throttled check alone left it 200 ms behind the composer.
-      if (glowMoves) timed("dither", () => syncDither(true));
-      watcher.schedule();
+      timed("dither", () => syncDither(true));
+      // Only the hero needs to reposition widgets after this measurement.
+      if (heroOverlay) moved();
     });
     for (const el of layoutWatched) if (!wanted.has(el)) layoutObserver.unobserve(el);
     for (const el of wanted) if (!layoutWatched.has(el)) layoutObserver.observe(el, { box: "border-box" });
@@ -1305,11 +1444,12 @@ export function createT3Plus(deps) {
   // the pool chart of the provider in the composer (Codex or Claude), the same
   // card as on the home page. On the new-thread page the section is hidden by
   // CSS, because the widgets below the composer already show both pools.
+  let markedSection = null;
   function syncThreadDetails() {
     const card = doc.querySelector(T3_SELECTORS.threadDetailsCard);
     const section = card?.querySelector(T3_SELECTORS.threadDetailsUsage) ?? null;
-    const picker = doc.querySelector(T3_SELECTORS.modelPicker);
-    const kind = providerKind(picker?.getAttribute("aria-label") ?? picker?.textContent);
+    const picker = section ? doc.querySelector(T3_SELECTORS.modelPicker) : null;
+    const kind = picker ? providerKind(picker.getAttribute("aria-label") ?? picker.textContent) : null;
     const eligible = Boolean(section && kind && state.settings.home.widgets && !doc.documentElement.hasAttribute(T3PLUS.homeAttr));
     // The feed is fetched for the card even before there is one to show.
     if (eligible && homeFeedDue()) refreshHomeFeed();
@@ -1317,9 +1457,8 @@ export function createT3Plus(deps) {
     // without one, a publish that keeps failing) or no limits for this provider,
     // T3's numbers stay instead of "Waiting for the home feed…".
     const show = eligible && hasPool(state.homeFeed, kind);
-    for (const old of doc.querySelectorAll(`[${T3PLUS.detailsPoolAttr}]`)) {
-      if (old !== section || !show) old.removeAttribute(T3PLUS.detailsPoolAttr);
-    }
+    if (markedSection && (markedSection !== section || !show)) markedSection.removeAttribute(T3PLUS.detailsPoolAttr);
+    markedSection = show ? section : null;
     // The pool changes the card's height: whether it reaches beside the composer is decided
     // again (t3+'s own nodes coming and going start no check of their own).
     if (!show) {
@@ -1385,10 +1524,16 @@ export function createT3Plus(deps) {
   // is a view mode (see settingsSection.js); it closes on any T3 settings link
   // or when the path changes.
   const settingsNav = createSettingsNavItem(doc, () => {
-    settingsOpenAt = routePath();
-    settingsOpenHash = win.location.hash;
-    checkDom();
-    doc.querySelector(T3_SELECTORS.settingsPageScroll)?.scrollTo?.(0, 0);
+    navigation.request({
+      row: settingsNav.button,
+      valid: () => settingsNav.button.isConnected,
+      open: () => {
+        settingsOpenAt = routePath();
+        settingsOpenHash = win.location.hash;
+        checkDom();
+        doc.querySelector(T3_SELECTORS.settingsPageScroll)?.scrollTo?.(0, 0);
+      },
+    });
   });
   let settingsOpenAt = null;
   // A T3 settings search result changes only the hash (#section) of the page under
@@ -1397,12 +1542,28 @@ export function createT3Plus(deps) {
   let openedFromHash = false;
   // Asked to open (the update popup's Update): t3+'s page, once T3's Settings is drawn.
   let openWhenReady = false;
+  // Construct the controls off screen in spare time on a Settings page.
+  // Data, colors and accessibility state are still read when the page opens.
+  let idlePanel = null;
+  function preparePanel(anchor) {
+    if (!anchor || settingsOpenAt !== null) {
+      idlePanel?.();
+      idlePanel = null;
+    } else if (!builtPanel && !idlePanel && win.requestIdleCallback) {
+      idlePanel = whenIdle((deadline) => {
+        idlePanel = null;
+        if (!stopped && anchor.isConnected && !builtPanel && deadline.timeRemaining() >= 12) getPanel();
+      });
+    }
+  }
   function openT3plusSettings() {
     openWhenReady = true;
     if (!SETTINGS_ROUTE.test(routePath())) win.location.hash = "#/settings/general";
     checkDom();
   }
   function onSettingsClick(event) {
+    if (!state.settings.general.profilesOnly) navigation.onClick(event);
+    if (event.defaultPrevented) return;
     const link = event.target?.closest?.("[data-settings-section]");
     if (!link || link.hasAttribute(T3PLUS.ownedAttr) || settingsOpenAt === null) return;
     settingsOpenAt = null;
@@ -1414,6 +1575,7 @@ export function createT3Plus(deps) {
     const hash = win.location.hash;
     if (settingsOpenAt !== null && hash !== settingsOpenHash && hash !== "#t3plus") settingsOpenAt = null;
     const anchor = SETTINGS_ROUTE.test(path) ? findSettingsNavAnchor(doc) : null;
+    preparePanel(anchor);
     // Opened from the toolbar icon (…/settings/appearance#t3plus): show t3+ once.
     if (anchor && !openedFromHash && win.location.hash === "#t3plus") {
       openedFromHash = true;
@@ -1452,8 +1614,11 @@ export function createT3Plus(deps) {
     } else if (builtPanel) {
       // Leaving Settings (T3 may have taken the page down with the panel in it, which
       // leaves the panel a child of the detached page: parentNode, as for the entry).
-      if (builtPanel.element.parentNode) builtPanel.element.remove();
-      builtPanel.leave();
+      if (builtPanel.element.parentNode) {
+        builtPanel.element.remove();
+        builtPanel.leave();
+        panelBots = null;
+      }
     }
     if (panelStale && builtPanel?.element.isConnected) updatePanel();
   }
@@ -1472,7 +1637,7 @@ export function createT3Plus(deps) {
   }
 
   // Cost of the DOM checks, for tuning (window.__t3plusApp.perf in the desktop build).
-  const perf = { checks: 0, ms: 0, max: 0, parts: {} };
+  const perf = { checks: 0, scans: 0, ms: 0, max: 0, parts: {} };
   // Each step on its own: one that throws on some T3 markup it does not expect is
   // reported once and skipped, and the steps after it (screenshot mode's cover, the
   // health check that reports the breakage) still run.
@@ -1528,8 +1693,9 @@ export function createT3Plus(deps) {
     // and T3 had to redo its layout five or six times, about 100 ms.)
     timed("context", syncContext);
     timed("sidebar", syncSidebar);
-    timed("profiles", () => deps.profiles?.sync(lastInner));
+    timed("profiles", () => deps.profiles?.sync(lastInner, rowPositions));
     timed("status", syncStatus);
+    timed("settled", () => settledSearch.sync({ inner: lastInner?.isConnected ? lastInner : null, enabled: Boolean(deps.desktop) && state.settings.sidebar.settledSearch }));
     followStatusClock();
     timed("layout", watchLayout);
     const measure = measureDue;
@@ -1705,20 +1871,22 @@ export function createT3Plus(deps) {
   }
   /** `message`: what Settings says once it is saved (none: a save of another window's change, which says nothing). */
   function queueSave(message) {
+    const report = (text) => {
+      if (text === undefined || text === state.message) return;
+      state.message = text;
+      if (!stopped) panelChanged();
+    };
     saveQueue = saveQueue
       .catch(() => {})
       .then(writeStores)
       .then(
-        () => {
-          if (message !== undefined) state.message = message;
-        },
+        () => report(message),
         // Said, not swallowed: this window shows the change, but a reload or another
         // window would not have it (screenshot mode off there, say).
         (error) => {
-          state.message = `Could not save that change${error instanceof Error && error.message ? `: ${error.message}` : "."}`;
+          report(`Could not save that change${error instanceof Error && error.message ? `: ${error.message}` : "."}`);
         },
-      )
-      .finally(render);
+      );
     return saveQueue;
   }
 
@@ -1767,6 +1935,8 @@ export function createT3Plus(deps) {
     setSidebarFeature: (name, on) => persist((s) => ({ ...s, sidebar: { ...s.sidebar, [name]: on } })),
     setHomeWidgets: (on) => persist((s) => ({ ...s, home: { ...s.home, widgets: on } })),
     setDemo: (on) => persist((s) => ({ ...s, demo: { ...s.demo, enabled: on } })),
+    // Profiles only turns profiles on (they are what it keeps).
+    setProfilesOnly: (on) => persist((s) => ({ ...s, general: { ...s.general, profilesOnly: on }, sidebar: on ? { ...s.sidebar, profiles: true } : s.sidebar })),
     async chooseImage(file) {
       state.message = "Preparing image…";
       render();
@@ -1874,6 +2044,8 @@ export function createT3Plus(deps) {
       try {
         state.botPrefs = await botStore.update(key, patch);
         state.botMessage = "";
+        // A color of its own goes on its project's icon in T3 as well (the desktop app only).
+        if (patch && Object.hasOwn(BOT_COLORS, patch.color)) tellLoader("projectColor", { key, color: patch.color });
       } catch (error) {
         state.botMessage = error instanceof Error ? error.message : "Could not save that bot setting.";
       }
@@ -1927,17 +2099,22 @@ export function createT3Plus(deps) {
   // copy, the dots, a probe): each of those ran another full check with nothing of T3's
   // changed. A change to a list itself (one mounted or swapped) is no streaming.
   const owned = (node) => node.nodeType === 1 && node.hasAttribute(T3PLUS.ownedAttr);
-  const inTimeline = (node) => {
-    const el = node.nodeType === 1 ? node : node.parentElement;
-    const list = el?.closest(T3_SELECTORS.messageList);
-    return Boolean(list && list !== el);
-  };
+  const localEdits = [T3_SELECTORS.composerEditor, T3_SELECTORS.terminalScreen, T3_SELECTORS.commandPaletteOpen, T3_SELECTORS.modelPickerOpen].join(", ");
   const isNoise = (record) => {
     // Screenshot mode covers message text too: from the records themselves once its first
     // pass has run (onRecords below), until then in a full check.
     if (state.settings.demo.enabled && !demo.active) return false;
-    if (inTimeline(record.target)) return true;
-    if (record.target.closest?.(`[${T3PLUS.ownedAttr}]`)) return true;
+    // Editing the panel changes its own labels and swatches. Keep watching
+    // its parent so a route remount still restores the whole section.
+    if (builtPanel?.element.contains(record.target)) return true;
+    const el = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+    // Virtualized rows also mount directly on the scrolling element. Replacing
+    // the list or editor itself still changes its parent and gets a full check.
+    if (el?.closest(T3_SELECTORS.messageList)) return true;
+    if (!demoOn() && el?.closest(localEdits)) return true;
+    if (el?.closest(`[${T3PLUS.ownedAttr}]`)) return true;
+    // A remounted row can lose its avatar while retaining all of T3's children.
+    if (record.removedNodes.length && el?.closest(`[${T3PLUS.botAttr}]`)) return false;
     const nodes = [...record.addedNodes, ...record.removedNodes];
     return nodes.length > 0 && nodes.every(owned);
   };
@@ -1946,9 +2123,11 @@ export function createT3Plus(deps) {
   // A bot row T3 changed is decorated afresh (the others are left as they are).
   const followChanges = (records) => {
     noteBotRowChanges(records);
-    if (measureDue) return;
     const inner = lastInner?.isConnected ? lastInner : null;
-    if (!inner || records.some((record) => !inner.contains(record.target))) measureDue = true;
+    for (const record of records) {
+      if (inner?.contains(record.target)) dirtyRow(record.target.nodeType === 1 ? record.target : record.target.parentElement);
+      else measureDue = true;
+    }
   };
   const tellLoader = (what, data) => {
     try {
@@ -1995,6 +2174,7 @@ export function createT3Plus(deps) {
   const BOT_FEED_QUIET_MS = 5 * BOT_FEED_POLL_MS;
   let feedTimer = null;
   let botSignature = "";
+  let botStatuses = new Map();
   let botFeedAt = -Infinity;
   let botFeedQueue = [];
   function queueBotFeed() {
@@ -2003,7 +2183,8 @@ export function createT3Plus(deps) {
     botFeedQueue = [1500, 12000].map((ms) => win.setTimeout(() => refreshBotFeed(), ms));
   }
   /** Something on screen reads the bot feed: bot rows, or the open thread's spend in its details. */
-  const botFeedWanted = () => state.bots.length > 0 || detailsPool.element.isConnected;
+  // (On t3+'s Settings page, its list of bots: whether each is settled, for its filter.)
+  const botFeedWanted = () => state.bots.length > 0 || detailsPool.element.isConnected || Boolean(builtPanel?.element.isConnected);
   let botLoading = false;
   let botAgain = false;
   async function refreshBotFeed() {
@@ -2044,7 +2225,7 @@ export function createT3Plus(deps) {
   const api = {
     state,
     perf,
-    /** The profile on screen changed (profiles.js onShown; one sliding in counts): its settings are drawn. */
+    /** The profile on screen changed (profiles.js onShown): draw its settings. */
     profileShown(id) {
       shownProfile = id ?? null;
       if (stopped) return;
@@ -2093,6 +2274,10 @@ export function createT3Plus(deps) {
     projectMenuPick(itemId) {
       if (stopped || !state.settings.sidebar.profiles) return false;
       return deps.profiles?.projectMenuPick?.(itemId) ?? false;
+    },
+    /** The loader's answer to a search of T3's Settled shelf. */
+    settledResults(message) {
+      if (!stopped) settledSearch.receive(message);
     },
     /** The desktop loader's latest t3+ release (after its daily check). */
     updateInfo(info) {
@@ -2189,6 +2374,8 @@ export function createT3Plus(deps) {
       Object.assign(state, { base, scopes, view, image, botPrefs, knownBots, manualBots, botFeed, homeFeed }, early);
       for (const sync of [settingsSync, scopesSync, viewSync]) sync?.begin();
       clearLaneOverrides();
+      // Clear an interrupted earlier copy once, then track the section we mark.
+      for (const el of doc.querySelectorAll(`[${T3PLUS.detailsPoolAttr}]`)) el.removeAttribute(T3PLUS.detailsPoolAttr);
       resolve();
       doc.addEventListener("visibilitychange", onVisibility);
       unsubscribers.push(() => doc.removeEventListener("visibilitychange", onVisibility));
@@ -2216,7 +2403,7 @@ export function createT3Plus(deps) {
         }, HOME_FEED_POLL_MS);
         unsubscribers.push(() => win.clearInterval(homeTimer));
       }
-      // A switch slides the Status view too, while it shows (statusSlide).
+      // Use the Status view for switches while it is on screen.
       deps.profiles?.setSlideView?.(statusSlide);
       deps.profiles?.start().catch(() => {});
       unsubscribers.push(() => {
@@ -2238,6 +2425,7 @@ export function createT3Plus(deps) {
       // theme attributes: the glow (and the Settings preview) take the new colors right
       // away, on every page, not at some later check.
       const themeObserver = new win.MutationObserver(() => {
+        sidebarDirty = true;
         moved();
         warmSoon(); // the other profiles' glows in the new colors
       });
@@ -2247,15 +2435,23 @@ export function createT3Plus(deps) {
         popupObserver?.disconnect();
         portalObserver?.disconnect();
       });
+      // Apply the stored colors and bot style before the first check builds
+      // faces and previews. start() already performs a synchronous check.
+      render();
       watcher.start();
       tellLoader("health", { problems: health.problems });
       unsubscribers.push(() => health.stop());
-      render();
     },
     stop() {
       stopped = true;
+      navigation.cancel();
+      idlePanel?.();
+      idlePanel = null;
       stopWarm();
       watcher.stop();
+      watchRows(null);
+      sidebarInputs = botOrderInputs = panelBots = null;
+      lastScan = markedSection = null;
       for (const t of botFeedQueue.splice(0)) win.clearTimeout(t);
       stopSprites();
       for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
@@ -2271,12 +2467,14 @@ export function createT3Plus(deps) {
       // The Status view: T3's list back, the view and its button gone.
       showT3List();
       statusView.destroy();
+      settledSearch.stop();
       statusToggle.remove();
       statusToggleRow.remove();
       followStatusClock();
       for (const el of doc.querySelectorAll(`[${T3PLUS.detailsPoolAttr}]`)) el.removeAttribute(T3PLUS.detailsPoolAttr);
       demo.restore();
       doc.documentElement.removeAttribute(T3PLUS.demoAttr);
+      doc.documentElement.removeAttribute(T3PLUS.fastAttr);
       doc.documentElement.removeAttribute(T3PLUS.settingsAttr);
       markSettingsPage(null);
       doc.documentElement.removeAttribute(T3PLUS.homeAttr);

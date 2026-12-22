@@ -133,7 +133,7 @@ test("what is drawn outside Settings: the open profile's settings over the base,
   t.app.watcher.flush();
   assert.equal(t.bubble(), "", "Main: the base's bubbles");
   assert.equal(t.app.state.settings.glass.enabled, false, "Test Mac's glass");
-  t.profiles.switchTo("work", 0, { open: false });
+  t.profiles.switchTo("work", { open: false });
   t.app.watcher.flush();
   assert.equal(t.bubble(), "#ef4444", "Work's");
   // A thread on another machine: Test Mac's own no longer applies.
@@ -272,7 +272,7 @@ test("Settings → Status badges: off to start, a switch of its own per profile;
   t.dom.window.history.pushState({}, "", "/env1/a1");
   t.app.watcher.flush();
   assert.equal(t.app.state.settings.sidebar.statusBadges, false, "Main: the base's");
-  t.profiles.switchTo("work", 0, { open: false });
+  t.profiles.switchTo("work", { open: false });
   t.app.watcher.flush();
   assert.equal(t.app.state.settings.sidebar.statusBadges, true, "Work's own");
   t.app.stop();

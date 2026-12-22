@@ -22,6 +22,28 @@ const SETTINGS_HTML = `
 const click = (dom, el) => el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
 const navButton = (doc) => doc.querySelector("[data-t3plus-settings-nav]");
 
+test("Settings prepares controls in idle time, then paints the selection before mounting the panel", async () => {
+  const dom = createDom("/settings/general", SETTINGS_HTML);
+  const win = dom.window;
+  const doc = win.document;
+  const { app } = createApp(dom);
+  const tasks = [];
+  let idle;
+  win.requestIdleCallback = (fn) => { idle = fn; return 1; };
+  win.scheduler = { postTask: (task) => tasks.push(task) };
+  await app.start();
+  idle({ timeRemaining: () => 40 });
+  const button = navButton(doc);
+  click(dom, button);
+  assert.ok(button.hasAttribute("data-t3plus-opening"));
+  assert.equal(doc.getElementById(T3PLUS.panelId), null);
+  await new Promise((resolve) => win.requestAnimationFrame(resolve));
+  tasks.shift()();
+  assert.ok(doc.getElementById(T3PLUS.panelId));
+  assert.ok(!button.hasAttribute("data-t3plus-opening"));
+  app.stop();
+});
+
 test("t3+ has its own Settings entry after Appearance and opens as its own section", async () => {
   const dom = createDom("/settings/appearance", SETTINGS_HTML);
   const doc = dom.window.document;
@@ -98,7 +120,7 @@ test("settings saved by v0.14 load unchanged; options this build dropped are ign
   assert.equal(saved.composerGradient.ditherStyle, "grain");
   assert.equal(saved.composerGradient.accent, "#112233");
 
-  assert.deepEqual(Object.keys(saved.sidebar).sort(), ["botStyle", "bots", "botsDefault", "profiles", "statusBadges", "statusColors", "subagentColor", "subagentShape"], "saving keeps only the options that still exist");
+  assert.deepEqual(Object.keys(saved.sidebar).sort(), ["botStyle", "bots", "botsDefault", "profiles", "settledSearch", "statusBadges", "statusColors", "subagentColor", "subagentShape"], "saving keeps only the options that still exist");
   assert.equal(saved.sidebar.bots, true);
   app.stop();
 });

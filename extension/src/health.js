@@ -36,11 +36,12 @@ export const HEALTH_CHECKS = Object.freeze([
   {
     id: "sidebar",
     label: "Sidebar bots and profiles",
-    // A list there but not shown (a closed sheet) is no missing part. checkVisibility()
-    // reads styles only: offsetParent laid out the page, from a timer too.
-    applies: (doc) => {
+    applies: (doc) => Boolean(doc.querySelector(T3_SELECTORS.sidebarAny)),
+    // A closed sheet may omit its rows. Only force a style read when
+    // something really is missing, never when all the hooks were found.
+    visible: (doc) => {
       const inner = doc.querySelector(T3_SELECTORS.sidebarInner);
-      return Boolean(doc.querySelector(T3_SELECTORS.sidebarAny)) && (!inner || (inner.checkVisibility?.() ?? inner.offsetParent !== null));
+      return !inner || (inner.checkVisibility?.() ?? inner.offsetParent !== null);
     },
     parts: { "sidebar list": T3_SELECTORS.sidebarInner, "sidebar rows": T3_SELECTORS.sidebarRow, "sidebar footer": T3_SELECTORS.sidebarFooter },
   },
@@ -132,6 +133,7 @@ export function createHealth({ win, doc, routePath, onChange = () => {} }) {
       }
       if (!applies) continue;
       const missing = [];
+      let visible;
       for (const [name, selector] of Object.entries(c.parts)) {
         const key = `${c.id}:${name}`;
         let found = false;
@@ -141,6 +143,7 @@ export function createHealth({ win, doc, routePath, onChange = () => {} }) {
           found = false;
         }
         if (found) continue;
+        if (c.visible && !(visible ??= c.visible(doc))) break;
         seen.add(key);
         if (!missingSince.has(key)) missingSince.set(key, t);
         if (t - missingSince.get(key) >= GRACE_MS) missing.push(name);

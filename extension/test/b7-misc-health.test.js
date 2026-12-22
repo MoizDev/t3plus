@@ -82,6 +82,24 @@ test("health: checks in every frame look once a second, the last of them followe
   assert.ok(w.timers.every((t) => t.cleared || t.ran), "stopped: no timer left");
 });
 
+test("health: an intact sidebar never forces a style read and an empty hidden sheet is fine", () => {
+  const dom = createDom("/", '<div data-slot="sidebar"><div data-slot="sidebar-inner"><div data-sidebar-row="e:a"></div><div data-slot="sidebar-footer"></div></div></div>');
+  const doc = dom.window.document;
+  const w = fakeWindow();
+  const health = createHealth({ win: w.win, doc, routePath: () => "/" });
+  let reads = 0;
+  const inner = doc.querySelector('[data-slot="sidebar-inner"]');
+  inner.checkVisibility = () => { reads += 1; return false; };
+  health.check();
+  assert.equal(reads, 0);
+  inner.replaceChildren();
+  w.pass(MIN_GAP_MS);
+  health.check();
+  assert.equal(reads, 1);
+  assert.equal(w.timers.length, 0);
+  health.stop();
+});
+
 test("health: a thread page is /<env>/<thread>, as the rest of t3+ reads a route; T3's own two-part pages are not", () => {
   assert.equal(healthRoute("/env/t").thread, true);
   for (const path of ["/settings/appearance", "/draft/x", "/usage", "/pull-requests/42", "/new/x", "/env", "/"]) {

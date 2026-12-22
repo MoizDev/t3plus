@@ -9,6 +9,19 @@ import { STORAGE_KEYS, T3PLUS } from "./config.js";
 
 export const WHATS_NEW = Object.freeze([
   {
+    version: "0.26.0",
+    notes: [
+      ["Quicker responses", "text and code appear as they stream. Typing, scrolling and filtering results leave the rest of the page alone."],
+      ["Smoother navigation", "profiles, threads, Status, Settled results and Settings show your selection before the page loads. Quick switches skip intermediate chats."],
+      ["Faster Settings and charts", "picking a bot leaves the rest of the page alone. Charts redraw faster."],
+      ["Profiles only", "a switch in Settings that turns off everything but profiles. Your other choices come back when you turn it off."],
+      ["Bot filters", "the Bots list in Settings filters by profile, and by settled or not."],
+      ["Settled search", "a search under Settled in the sidebar finds any settled thread, by title, project or what was said."],
+      ["Project icons follow bots", "pick a color for a bot and its project's icon in T3 takes it too."],
+      ["Smoother swipes", "past the first or last profile the list only nudges, and a scroll can no longer leave it stuck to one side."],
+    ],
+  },
+  {
     version: "0.25.1",
     notes: [
       ["Subagents", "a bot no longer keeps its row of subagents after they finish."],

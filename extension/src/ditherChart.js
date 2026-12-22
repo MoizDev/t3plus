@@ -132,13 +132,26 @@ export function createDitherCanvas(doc, series, { className = "t3plus-w-dither",
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     // The grid hangs from the baseline so the solid bottom row is always whole.
     const y0 = canvas.height - rows * cell;
+    // Adjacent cells often share the same ink. Keep the canvas state until
+    // it changes instead of reparsing a CSS color for every pixel.
+    let ink = -1;
+    let alpha = 1;
     for (let i = 0; i < fill.length; i += 1) {
       const si = edge[i] >= 0 ? edge[i] : fill[i];
       if (si < 0) continue;
       const s = series[si];
-      ctx.globalAlpha = edge[i] >= 0 ? (s.lineAlpha ?? 1) : (s.fillAlpha ?? 0.7);
-      ctx.fillStyle = colors[si];
-      ctx.fillRect((i % cols) * cell, y0 + Math.floor(i / cols) * cell, cell, cell);
+      const opacity = edge[i] >= 0 ? (s.lineAlpha ?? 1) : (s.fillAlpha ?? 0.7);
+      if (alpha !== opacity) ctx.globalAlpha = alpha = opacity;
+      if (ink !== si) {
+        ink = si;
+        ctx.fillStyle = colors[si];
+      }
+      // One rectangle for a solid run, stopping at gaps and line edges.
+      const start = i;
+      const col = start % cols;
+      const end = start - col + cols;
+      while (i + 1 < end && edge[i + 1] === edge[start] && (edge[start] >= 0 || fill[i + 1] === si)) i += 1;
+      ctx.fillRect(col * cell, y0 + Math.floor(start / cols) * cell, (i - start + 1) * cell, cell);
     }
     ctx.globalAlpha = 1;
     // Hide the SVG's fills only when there is something to show instead. Not the

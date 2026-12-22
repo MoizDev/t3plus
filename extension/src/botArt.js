@@ -449,6 +449,14 @@ function cachedArt(key) {
 function keepArt(key, art) {
   cache.set(key, art);
   cachedChars += art.url.length;
+  // Replace the first frame with the finished sheet, accounting for its
+  // actual size. An evicted or reset entry must stay gone.
+  art.ready?.then((url) => {
+    if (cache.get(key) !== art) return;
+    cache.delete(key);
+    cachedChars -= art.url.length;
+    keepArt(key, { url, frames: art.frames, duration: art.duration });
+  });
   while (cachedChars > ART_CACHE_CHARS && cache.size > 1) {
     const [oldKey, old] = cache.entries().next().value;
     cache.delete(oldKey);
@@ -512,7 +520,8 @@ export function botShapeHasOwnColors(shape) {
 
 /**
  * The face for (color, shape, mood). Ball shapes (BOT_SKINS) ignore `color`.
- * @returns {{ url: string, frames: number, duration: number }} url is a CSS url("data:...").
+ * @returns {{ url: string, frames: number, duration: number, ready?: Promise<string> }} url is a CSS url("data:...").
+ * While the PNG is being encoded, url is the first pose and ready resolves to the whole sheet.
  */
 export function botArt(color, shape = "circle", mood = "awake", { vector = false } = {}) {
   const s = Object.hasOwn(BOT_SHAPES, shape) ? shape : "circle";

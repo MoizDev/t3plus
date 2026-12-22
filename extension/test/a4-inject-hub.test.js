@@ -27,7 +27,7 @@ test("the inspector loader hands the hub's messages to the page through window._
  * A hub on a stand-in home, with two pages running the stub: one reached as the inspector loader
  * reaches it, one as the service's socket does. `release` is the saved update check.
  */
-function twoPages(t, { release = { latest: "9.9.9", url: null, checkedAt: Date.now() } } = {}) {
+function twoPages(t, { release = { latest: "9.9.9", url: null, checkedAt: Date.now() }, publishBots } = {}) {
   const home = mkdtempSync(join(tmpdir(), "t3plus-hub-"));
   const t3Home = join(home, "t3");
   for (const dir of ["feeds", "state", "extension", "t3/userdata"]) mkdirSync(join(home, dir), { recursive: true });
@@ -50,7 +50,7 @@ function twoPages(t, { release = { latest: "9.9.9", url: null, checkedAt: Date.n
     page(1, (win) => (message) => win.eval(inspectorCode(message))),
     page(2, (win) => (message) => win.__t3plusReceive(JSON.parse(JSON.stringify(message)))),
   ];
-  const createFeeds = () => ({ config: { t3Home }, dispose() {} });
+  const createFeeds = () => ({ config: { t3Home }, publishBots, dispose() {} });
   const hub = createHub({ home, log: () => {}, pages: () => pages, inUse: () => true, t3Version: () => "test", createFeeds });
   t.after(() => {
     hub.dispose();
@@ -59,6 +59,19 @@ function twoPages(t, { release = { latest: "9.9.9", url: null, checkedAt: Date.n
   });
   return { home, keybindings, windows, hub };
 }
+
+test("the hub refreshes on a status change with unchanged keys, and skips a plain reorder", async (t) => {
+  const reads = [];
+  const { hub } = twoPages(t, { publishBots: async (ids) => reads.push(ids) });
+  const tell = (keys, refresh = false) => hub.onNote({ id: 1 }, "[t3plus]" + JSON.stringify({ what: "bots", keys, refresh }));
+  tell(["env:a", "env:b"]);
+  await until(() => !hub.debug().running.length);
+  tell(["env:b", "env:a"]);
+  assert.equal(reads.length, 1);
+  tell(["env:b", "env:a"], true);
+  assert.deepEqual(reads, [["a", "b"], ["b", "a"]]);
+  await until(() => !hub.debug().running.length);
+});
 
 test("hub: new feeds and a keybindings change reach a page the same over the inspector and over the socket", async (t) => {
   const { home, keybindings, windows, hub } = twoPages(t);
@@ -112,4 +125,61 @@ test("hub: a newer t3+ found by the daily check reaches a page the same over the
     assert.deepEqual(JSON.parse(JSON.stringify(win.heard)), [release], "t3+ told");
   }
   assert.equal(JSON.parse(readFileSync(join(home, "state/t3plus-update.json"), "utf8")).latest, "10.0.0");
+});
+
+test("hub: a bot given a color asks for its project's icon in that color, the last of quick picks once, nothing for a color T3 lacks", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "t3plus-hub-"));
+  for (const dir of ["feeds", "state", "extension", "t3/userdata"]) mkdirSync(join(home, dir), { recursive: true });
+  writeFileSync(join(home, "extension/package.json"), '{"version":"9.9.9"}');
+  writeFileSync(join(home, "state/t3plus-update.json"), JSON.stringify({ latest: "9.9.9", url: null, checkedAt: Date.now() }));
+  const asked = [];
+  const createFeeds = () => ({ config: { t3Home: join(home, "t3") }, dispose() {}, setProjectColor: async (id, color) => { asked.push([id, color]); return { projectId: "p", color }; } });
+  const hub = createHub({ home, log: () => {}, pages: () => [], inUse: () => true, t3Version: () => "test", createFeeds });
+  t.after(() => { hub.dispose(); rmSync(home, { recursive: true, force: true }); });
+  const page = { id: 1, send() {} };
+  const note = (data) => hub.onNote(page, "[t3plus]" + JSON.stringify({ what: "projectColor", ...data }));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  note({ key: "env:bot1", color: "red" });
+  note({ key: "env:bot1", color: "green" });
+  note({ key: "env:bot2", color: "status" });
+  note({ key: "env:bot2", color: "#ff0000" });
+  note({ key: 5, color: "blue" });
+  assert.equal(asked.length, 0, "quick picks are batched");
+  t.mock.timers.tick(75);
+  await Promise.resolve();
+  t.mock.timers.tick(900);
+  assert.deepEqual(asked, [["bot1", "green"]]);
+});
+
+test("hub: a search of the Settled shelf is answered to the page that asked, with its id; a newer one waiting replaces the one before it", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "t3plus-hub-"));
+  for (const dir of ["feeds", "state", "extension", "t3/userdata"]) mkdirSync(join(home, dir), { recursive: true });
+  writeFileSync(join(home, "extension/package.json"), '{"version":"9.9.9"}');
+  writeFileSync(join(home, "state/t3plus-update.json"), JSON.stringify({ latest: "9.9.9", url: null, checkedAt: Date.now() }));
+  const searched = [];
+  let release;
+  const createFeeds = () => ({
+    config: { t3Home: join(home, "t3") },
+    dispose() {},
+    searchSettled: async (query) => {
+      searched.push(query);
+      if (query === "first") await new Promise((r) => { release = r; });
+      return { query, results: [{ key: "e:1", title: query }], more: false };
+    },
+  });
+  const hub = createHub({ home, log: () => {}, pages: () => [], inUse: () => true, t3Version: () => "test", createFeeds });
+  t.after(() => { hub.dispose(); rmSync(home, { recursive: true, force: true }); });
+  const sent = [];
+  const page = { id: 1, send: (m) => sent.push(m) };
+  const note = (data) => hub.onNote(page, "[t3plus]" + JSON.stringify({ what: "searchSettled", ...data }));
+  note({ id: 1, query: "first" });
+  note({ id: 2, query: "second" });
+  note({ id: 3, query: "third" });
+  note({ id: "x", query: "bad id" });
+  note({ id: 4, query: "x".repeat(201) });
+  await until(() => typeof release === "function");
+  release();
+  await until(() => sent.length === 2);
+  assert.deepEqual(searched, ["first", "third"]);
+  assert.deepEqual(sent.map((m) => [m.kind, m.id, m.ok, m.results[0].title]), [["settledSearch", 1, true, "first"], ["settledSearch", 3, true, "third"]]);
 });

@@ -49,6 +49,9 @@
       case "environment":
         if (now) now.environment = message.env;
         break;
+      case "settledSearch":
+        try { window.__t3plusApp?.settledResults?.(message); } catch {}
+        break;
     }
   };
   const P = "t3plus-ext:";

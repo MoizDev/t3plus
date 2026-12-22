@@ -69,6 +69,8 @@ module.exports = function createFeeds({ home, log }) {
     publishBots: (ids) => call("bots", { ids }),
     publishThreads: () => call("threads", {}),
     publishHome: () => call("home", {}),
+    setProjectColor: (threadId, color) => call("projectColor", { threadId, color }),
+    searchSettled: (query) => call("searchSettled", { query }),
     config: { t3Home, t3Cli, timeZone },
     dispose() {
       disposed = true;

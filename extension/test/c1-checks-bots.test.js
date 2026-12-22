@@ -4,7 +4,74 @@ import { classifyBots, decorateBotRows, noteBotRowChanges } from "../src/bots.js
 import { DEFAULT_BOT_MARKER, STORAGE_KEYS, T3PLUS } from "../src/config.js";
 import { findSidebarInner, scanSidebar } from "../src/sidebar.js";
 import { createViewStore } from "../src/statusView.js";
-import { createApp, createDom, createFakeChromeStorage, settle, sidebarHtml, threadRowHtml } from "./helpers.js";
+import { createApp, createDom, createFakeChromeStorage, settle, sidebarHtml, threadRowHtml, T3_COMPOSER_HTML } from "./helpers.js";
+
+test("typing, virtual scrolling and terminal output need no page check, while replacing the editor still does", async () => {
+  const dom = createDom("/env1/a1", T3_COMPOSER_HTML + '<div class="messages-timeline-scroll"></div><div class="xterm"></div><div data-command-palette></div><div data-model-picker-content></div>');
+  const doc = dom.window.document;
+  const { app } = createApp(dom, undefined, { throttleMs: 0 });
+  await app.start();
+  await settle();
+  app.watcher.flush();
+  const checks = app.perf.checks;
+  const editor = doc.querySelector("[contenteditable]");
+  const list = doc.querySelector(".messages-timeline-scroll");
+  for (let i = 0; i < 4; i += 1) {
+    editor.firstChild.textContent = "typed " + i;
+    doc.querySelector(".xterm").textContent = "line " + i;
+    doc.querySelector("[data-command-palette]").textContent = "entry " + i;
+    doc.querySelector("[data-model-picker-content]").textContent = "model " + i;
+    list.replaceChildren(doc.createElement("div"));
+    await settle();
+  }
+  await settle();
+  assert.equal(app.perf.checks, checks);
+  editor.replaceWith(editor.cloneNode(true));
+  await settle();
+  await settle();
+  assert.ok(app.perf.checks > checks);
+  app.stop();
+  assert.equal(doc.documentElement.hasAttribute(T3PLUS.fastAttr), false);
+});
+
+test("the sidebar reuses unchanged rows but follows in-place status and title edits, lost avatars and list changes", async () => {
+  const dom = createDom("/env1/a1", sidebarHtml() + "<main></main>");
+  const doc = dom.window.document;
+  const refreshes = [];
+  dom.window.__t3plusTell = (what, data) => {
+    if (what === "bots" && data.refresh) refreshes.push(data.keys);
+  };
+  const storage = createFakeChromeStorage();
+  storage.area.data.set(STORAGE_KEYS.settings, { sidebar: { botsDefault: true } });
+  const { app } = createApp(dom, storage, { throttleMs: 0 });
+  await app.start();
+  await settle();
+  app.watcher.flush();
+  const scans = app.perf.scans;
+  const first = doc.querySelector('[data-sidebar-row="env1:a1"]');
+  const other = app.state.bots.find((b) => b.key === "env1:a2").thread;
+  doc.querySelector("main").textContent = "a banner";
+  app.watcher.flush();
+  assert.equal(app.perf.scans, scans);
+  first.setAttribute("aria-label", "Fix login, Working");
+  await settle();
+  await settle();
+  assert.equal(first.getAttribute(T3PLUS.botAttr), "working", "an attribute alone schedules the update");
+  assert.equal(refreshes.length, 1, "a changed status requests fresh previews immediately");
+  first.querySelector(".sr-only").firstChild.data = "Sign in";
+  first.querySelector("[dir]").firstChild.data = "Sign in";
+  app.watcher.flush();
+  assert.equal(app.state.bots.find((b) => b.key === "env1:a1").thread.title, "Sign in");
+  assert.equal(app.state.bots.find((b) => b.key === "env1:a2").thread, other);
+  first.querySelector(".t3plus-bot-avatar").remove();
+  app.watcher.flush();
+  assert.ok(first.querySelector(".t3plus-bot-avatar"));
+  assert.equal(app.perf.scans, scans);
+  first.closest("li").remove();
+  app.watcher.flush();
+  assert.equal(app.perf.scans, scans + 1);
+  assert.equal(app.state.bots.some((b) => b.key === "env1:a1"), false);
+});
 
 /** Every call `fn` makes to the DOM methods that read or write an element, and on which element. */
 function domCalls(win, fn) {
@@ -104,8 +171,13 @@ test("a bot's project color is read from its folder's badge once for all the bot
   const real = folder.querySelector.bind(folder);
   folder.querySelector = (...args) => ((reads += 1), real(...args));
   app.watcher.flush();
+  assert.equal(reads, 0, "no badge read when nothing changed");
+  const img = folder.querySelector("img");
+  reads = 0;
+  img.src = "data:image/svg+xml," + encodeURIComponent('<svg><rect fill="#44bb88"/></svg>');
+  app.watcher.flush();
   assert.equal(reads, 1, "one badge read for its three threads");
-  assert.deepEqual(app.state.bots.map((b) => b.projectColor), ["#22aa66", "#22aa66", "#22aa66"]);
+  assert.deepEqual(app.state.bots.map((b) => b.projectColor), ["#44bb88", "#44bb88", "#44bb88"]);
   app.stop();
 });
 

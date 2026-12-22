@@ -1018,3 +1018,25 @@ test("a still face is one frame, for every shape and mood; a blob at rest in its
   assert.equal(botStill("orange", "circle", "done").url, botArt("orange", "circle", "done").url);
   assert.equal(botStill("orange", "circle", "working").url, botArt("orange", "circle", "awake").url);
 });
+
+test("the bot feed says whether a thread is settled and where its project may be in the sidebar; a known bot keeps its folder", async () => {
+  const { botFolders, botSettled } = await import("../src/botFeed.js");
+  const { normalizeKnownBots } = await import("../src/bots.js");
+  const feed = parseBotFeedText(JSON.stringify({
+    version: 1,
+    bots: {
+      a: { text: "x", settled: true, folders: ["github.com/acme/api", "env:/Users/me/api"] },
+      b: { text: "y", settled: "yes", folders: ["", 3, "x".repeat(301), "ok"] },
+    },
+  }));
+  assert.equal(botSettled(feed, "env1:a"), true);
+  assert.equal(botSettled(feed, "env1:b"), false, "only true is settled");
+  assert.equal(botSettled(feed, "env1:none"), null, "not in the feed: not known");
+  assert.deepEqual(botFolders(feed, "env1:a"), ["github.com/acme/api", "env:/Users/me/api"]);
+  assert.deepEqual(botFolders(feed, "env1:b"), ["ok"]);
+  assert.deepEqual(botFolders(feed, "env1:none"), []);
+  assert.deepEqual(normalizeKnownBots({ "e:1": { title: "A", seenAt: 1, folderKey: "github.com/acme/api" }, "e:2": { title: "B", seenAt: 2, folderKey: 5 } }), {
+    "e:1": { title: "A", seenAt: 1, folderKey: "github.com/acme/api" },
+    "e:2": { title: "B", seenAt: 2 },
+  });
+});

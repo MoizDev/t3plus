@@ -263,16 +263,23 @@ export function createBackdropRenderer({ win, doc, delayMs = 120, marksPage = tr
   // The pixel math runs in slices of a few milliseconds with the page free in
   // between: drawn in one go (about 60 ms for both sprites) it was a frozen
   // frame whenever the glow changed size.
-  const SLICE_MS = 6;
+  // Leave room for input, layout and painting even on a 120 Hz display.
+  const SLICE_MS = 3;
   const nowMs = () => win.performance?.now?.() ?? Date.now();
-  const yieldTask = () =>
-    new Promise((resolve) => {
+  const yieldTask = () => {
+    if (win.scheduler?.postTask) return win.scheduler.postTask(() => {}, { priority: "background" });
+    return new Promise((resolve) => {
       if (typeof win.MessageChannel === "function") {
         const channel = new win.MessageChannel();
-        channel.port1.onmessage = () => resolve();
+        channel.port1.onmessage = () => {
+          channel.port1.close?.();
+          channel.port2.close?.();
+          resolve();
+        };
         channel.port2.postMessage(0);
       } else win.setTimeout(resolve, 0);
     });
+  };
   /** `live()` turning false between slices stops the render (it resolves false then). */
   async function inSlices(rows, live, fill) {
     let row = 0;

@@ -7,8 +7,8 @@
 // it, the narrower winning:
 //   base < All profiles on <machine> < <profile> on All devices < <profile> on <machine>
 // A value set to what the scope would show anyway is not kept, so the scope keeps
-// following the wider ones for it. Turning profiles on or off, and screenshot mode, are
-// the same everywhere (UNSCOPED_PATHS).
+// following the wider ones for it. Turning profiles on or off, Profiles only, and screenshot
+// mode are the same everywhere (UNSCOPED_PATHS).
 //
 // Stored (STORAGE_KEYS.scopes): { version: 1, overrides: { "<profile>|<machine>": { "<path>": value } } },
 // "*" meaning All. Everything here is pure, except the store and the migration at the end.
@@ -18,7 +18,7 @@ import { createStampedStore, normalizeSettingValue, normalizeSettings, SETTING_P
 
 export const ALL = "*";
 /** Settings that are the same in every profile and on every machine. */
-export const UNSCOPED_PATHS = Object.freeze(["sidebar.profiles", "demo.enabled"]);
+export const UNSCOPED_PATHS = Object.freeze(["sidebar.profiles", "general.profilesOnly", "demo.enabled"]);
 /** Settings a profile or a machine can have its own value for. */
 export const SCOPED_PATHS = Object.freeze(SETTING_PATHS.filter((path) => !UNSCOPED_PATHS.includes(path)));
 const SCOPED = new Set(SCOPED_PATHS);

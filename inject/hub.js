@@ -9,6 +9,7 @@
 //   { kind: "keybindings", rules }  the user's keybindings.json changed
 //   { kind: "update", info }        a newer t3+ is out
 //   { kind: "environment", env }    this machine as T3 names it, when it came late
+//   { kind: "settledSearch", id, ok, query, results, more }  a search of the Settled shelf it asked for
 // and may return a promise. CommonJS: main-loader takes it with T3's own `require`.
 const fs = require("fs");
 const path = require("path");
@@ -79,11 +80,17 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
       });
   }
   function pushFeeds() {
+    // Each publication can serve several windows. Read each changed file
+    // once and keep a separate delivery stamp for each page.
+    const files = Object.entries(FEEDS).map(([kind, feed]) => ({ kind, file: feed.file, at: mtime(feed.file) }));
     for (const page of pages()) {
       const changed = {};
-      for (const [kind, feed] of Object.entries(FEEDS)) {
-        const at = mtime(feed.file);
-        if (at && pushed.get(`${page.id}:${kind}`) !== at) { changed[kind] = read(feed.file); pushed.set(`${page.id}:${kind}`, at); }
+      for (const feed of files) {
+        const key = `${page.id}:${feed.kind}`;
+        if (!feed.at || pushed.get(key) === feed.at) continue;
+        feed.text ??= read(feed.file);
+        changed[feed.kind] = feed.text;
+        pushed.set(key, feed.at);
       }
       if (!Object.keys(changed).length) continue;
       // Hand over the new copies and let t3+ pick them up now rather than at its next poll,
@@ -121,17 +128,16 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
   const MAX_KEY_CHARS = 300;
   // The worker covers this many (feeds-worker.js, MAX_BOTS), the most wanted first.
   const MAX_BOTS = 64;
-  function onBotKeys(page, keys) {
+  function onBotKeys(page, keys, refresh) {
     const ids = (Array.isArray(keys) ? keys.slice(0, MAX_KEYS) : []).filter((k) => typeof k === "string" && k.length <= MAX_KEY_CHARS).map((k) => k.slice(k.indexOf(":") + 1));
     keysByPage.set(page.id, ids);
     // Most wanted first, for the worker's cap: every window's first key (its open
     // thread), then the rest in each window's order (its bots, top down).
     const lists = [...keysByPage.values()];
     botIds = [...new Set([...lists.map((l) => l[0]).filter(Boolean), ...lists.flat()])].slice(0, MAX_BOTS);
-    // Republished when the threads covered change, not when rows only move among them;
-    // whatever publishes next uses the new order.
+    // A change of status needs a fresh preview. Reordering alone can wait.
     const next = JSON.stringify([...botIds].sort());
-    if (next === botKeys) return;
+    if (next === botKeys && !refresh) return;
     botKeys = next;
     lastRun.delete("bots");
     if (botIds.length) publish("bots");
@@ -143,9 +149,78 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
     try { note = JSON.parse(text.slice(8)); } catch { return; }
     if (!note || typeof note !== "object") return;
     if (note.what === "ask") onAsk(page, note.kind, note.hidden === true);
-    else if (note.what === "bots") onBotKeys(page, note.keys);
+    else if (note.what === "bots") onBotKeys(page, note.keys, note.refresh === true);
     else if (note.what === "health") onHealth(note.problems);
+    else if (note.what === "projectColor") onProjectColor(note.key, note.color);
+    else if (note.what === "searchSettled") onSearchSettled(page, note.id, note.query);
   }
+  // A search of T3's Settled shelf (the sidebar's search under it): answered to that page alone,
+  // with the id it came with (the page keeps only its latest). One at a time per page: a newer
+  // search waiting replaces the one before it.
+  const searches = new Map(); // page id -> { running, next }
+  function onSearchSettled(page, id, query) {
+    if (!Number.isSafeInteger(id) || typeof query !== "string" || query.length > 200) return;
+    const s = searches.get(page.id) ?? { running: false, next: null };
+    searches.set(page.id, s);
+    s.next = { id, query };
+    if (!s.running) runSearch(page, s);
+  }
+  async function runSearch(page, s) {
+    s.running = true;
+    try {
+      while (s.next && !disposed) {
+        const { id, query } = s.next;
+        s.next = null;
+        let answer;
+        try {
+          answer = { ...(await data.searchSettled(query)), ok: true };
+        } catch (err) {
+          log("settled search failed:", String(err && err.message).slice(0, 200));
+          answer = { ok: false, results: [], more: false };
+        }
+        if (!disposed) Promise.resolve(page.send({ kind: "settledSearch", id, ...answer })).catch(() => {});
+      }
+    } finally {
+      s.running = false;
+    }
+  }
+
+  // A bot given a color: its project's icon in T3 takes it too (the worker makes the change).
+  // Quick picks in a row make one change per project, the last pick, a moment after it.
+  const ICON_COLORS = new Set(["gray", "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky", "blue", "indigo", "violet", "purple", "fuchsia", "pink", "rose"]);
+  const colorPicks = new Map(); // thread id -> color
+  let colorTimer = null;
+  let coloring = false;
+  function onProjectColor(key, color) {
+    if (typeof key !== "string" || key.length > MAX_KEY_CHARS || !ICON_COLORS.has(color)) return;
+    const id = key.slice(key.indexOf(":") + 1);
+    if (!id) return;
+    colorPicks.delete(id);
+    colorPicks.set(id, color);
+    while (colorPicks.size > 16) colorPicks.delete(colorPicks.keys().next().value);
+    clearTimeout(colorTimer);
+    colorTimer = setTimeout(applyColors, 75);
+  }
+  async function applyColors() {
+    if (coloring || disposed) return;
+    coloring = true;
+    try {
+      while (colorPicks.size && !disposed) {
+        const [id, color] = colorPicks.entries().next().value;
+        colorPicks.delete(id);
+        try {
+          const done = await data.setProjectColor(id, color);
+          if (done?.projectId) log(`project icon: ${color}`);
+        } catch (err) {
+          log("project icon change failed:", String(err && err.message).slice(0, 200));
+        }
+      }
+    } finally {
+      coloring = false;
+    }
+  }
+  undo.push(() => clearTimeout(colorTimer));
+
   // What t3+ reports it cannot find in T3's page (see src/health.js), with T3's
   // version, so a breaking T3 update is easy to pin down.
   let health = null;
@@ -323,6 +398,7 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
     /** A page went away: everything kept about it goes too. */
     forget(id) {
       keysByPage.delete(id);
+      searches.delete(id);
       for (const kind of Object.keys(FEEDS)) pushed.delete(`${id}:${kind}`);
     },
     onNote,

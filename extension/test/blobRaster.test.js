@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { BLOB_RASTER_PX } from "../src/blobAvatars.js";
 import { botArt, botFillUrl, botStill, setBlobRasterizer } from "../src/botArt.js";
+import { applyAvatarVars, clearAvatarVars, resolveBotPresentation } from "../src/bots.js";
+import { createDom } from "./helpers.js";
 
 // Blob sheets drawn once into a picture where the page has a canvas (content/index.js),
 // SVG elsewhere. A recording 2D context stands in for the canvas here.
@@ -32,6 +34,38 @@ function recorder() {
 const count = (calls, name, pred = () => true) => calls.filter((c) => c[0] === name && pred(c)).length;
 
 afterEach(() => setBlobRasterizer(null));
+
+test("animated faces paint one pose immediately and only accept the sheet for the current face", async () => {
+  const dom = createDom("/");
+  const doc = dom.window.document;
+  const face = doc.createElement("span");
+  const other = doc.createElement("span");
+  doc.body.append(face, other);
+  const finish = [];
+  setBlobRasterizer(() => new Promise((resolve) => finish.push(resolve)));
+  const view = (color) => resolveBotPresentation({ key: "e:a", status: "idle" }, { shape: "drop", color });
+  const teal = view("teal");
+  applyAvatarVars(face, teal);
+  applyAvatarVars(other, teal);
+  const fill = (el) => el.style.getPropertyValue("--t3plus-bot-fill");
+  const frames = (el) => el.style.getPropertyValue("--t3plus-bot-frames");
+  assert.ok(decodeURIComponent(fill(face)).includes('viewBox="0 0 24 24"'));
+  assert.equal(frames(face), "", "the one pose is drawn at the right size");
+  const green = view("green");
+  applyAvatarVars(other, green);
+  finish[0]("data:image/png;base64,AAAA");
+  await teal.sheet;
+  assert.equal(fill(face), 'url("data:image/png;base64,AAAA")');
+  assert.equal(frames(face), String(teal.frames));
+  assert.equal(fill(other), green.fill, "the earlier sheet never replaces a newer choice");
+  assert.equal(view("teal").fill, fill(face), "already encoded for the next row");
+  finish[1](null);
+  await green.sheet;
+  assert.equal(frames(other), String(green.frames));
+  assert.match(fill(other), /image\/svg/, "the whole vector sheet if encoding failed");
+  clearAvatarVars(face);
+  clearAvatarVars(other);
+});
 
 test("a blob sheet is drawn once into a picture: every frame's body and both eyes, at 64px a frame", () => {
   const r = recorder();

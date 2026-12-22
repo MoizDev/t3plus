@@ -7,11 +7,8 @@ import { createScopesStore } from "../src/settingsScopes.js";
 import { createViewStore, parseThreadsFeedText } from "../src/statusView.js";
 import { createApp, createDom, createFakeChromeStorage, T3_APPEARANCE_HTML, threadRowHtml, virtualClock } from "./helpers.js";
 
-// A profile switch while the sidebar's Status view shows: the view slides as T3's list
-// does (profileSlide.test.js), by a dot, the keys or a swipe. The view on screen goes out
-// as it is, a copy of the next profile's view (its threads, its own settings) comes in, and
-// once in place the view itself shows that profile, just as its copy did. jsdom has no
-// animations: the same stand-in as profileSlide.test.js records them.
+// Status uses the same direct switches and finger-driven previews as T3's list.
+// The preview shows the next profile's threads and settings.
 
 const M = "[[t3plus:bot:v1]]";
 const folder = (key) => `<li data-testid="sidebar-project-folder"><button type="button" data-sidebar-row="folder:${key}" aria-expanded="true"><span class="truncate">${key}</span></button></li>`;
@@ -43,12 +40,9 @@ async function setup({ rows = ROWS, stored = TWO, settings = {}, scopes = null, 
   const clock = virtualClock(win);
   const anims = [];
   win.Element.prototype.animate = function (keyframes, options) {
-    let start;
     const a = {
       el: this, keyframes, options, onfinish: null, cancelled: false, progress: undefined,
       effect: { getComputedTiming: () => ({ progress: a.progress }) },
-      ready: new Promise((resolve) => (start = resolve)),
-      start: () => start(),
       cancel() { this.cancelled = true; },
       finish() { if (!this.cancelled) this.onfinish?.(); },
     };
@@ -94,16 +88,9 @@ async function setup({ rows = ROWS, stored = TWO, settings = {}, scopes = null, 
     list: doc.getElementById("list"),
     route: () => win.location.pathname,
     dot: (id) => doc.querySelector(`.t3plus-profile-dot[data-profile="${id}"]`),
-    /** The compositor has the slide: the thread may be asked for now. */
-    async started() {
-      for (const a of live()) a.start();
-      await clock.advance(0);
-      await clock.frames(1);
-      await clock.advance(0);
-    },
-    /** The view's slide out ends (the copy's own runs beside it). */
+    /** Finish the spring after a cancelled swipe. */
     finish: () => live().find((a) => a.el === view())?.finish(),
-    wheel: (deltaX) => view().dispatchEvent(new win.WheelEvent("wheel", { deltaX, bubbles: true, cancelable: true })),
+    wheel: (deltaX) => (view() ?? doc.getElementById("list")).dispatchEvent(new win.WheelEvent("wheel", { deltaX, bubbles: true, cancelable: true })),
   };
 }
 
@@ -116,59 +103,75 @@ function looks(view) {
   return clone.innerHTML;
 }
 
-test("a dot click in the Status view slides it: Work's view comes in beside Main's, and once in place the view itself shows Work, just as its copy did", async () => {
+test("a dot switches Status in place, with the destination's rows ready before any frame or storage write", async () => {
   const t = await setup();
   const view = t.view();
-  assert.deepEqual(shown(view), [["needs", "Fix login"], ["idle"]], "Main's threads (Idle folded)");
+  assert.deepEqual(shown(view), [["needs", "Fix login"], ["idle"]]);
   t.dot("work").click();
-  const copy = t.copy();
-  assert.ok(copy?.classList.contains("t3plus-status-view"), "a Status view slides in");
-  assert.deepEqual(shown(copy), [["needs", "Deploy"], ["working", "Ship it"]], "Work's threads, in its groups");
-  const [out, inn] = t.anims.filter((a) => a.el === view || a.el === copy);
-  assert.equal(out.el, view);
-  assert.deepEqual(out.keyframes.map((k) => k.transform), ["translate3d(0px, 0px, 0)", "translate3d(-212px, 0px, 0)"], "out to the left, as T3's list goes");
-  assert.deepEqual(inn.keyframes.map((k) => k.transform), ["translate3d(212px, 0px, 0)", "translate3d(0px, 0px, 0)"], "in from the right");
-  assert.deepEqual([out.options.duration, out.options.easing], [240, "cubic-bezier(0.25, 1, 0.5, 1)"], "the same timing and easing");
-  assert.equal(t.anims.filter((a) => a.el === t.list).length, 0, "T3's hidden list stays put");
-  assert.equal(t.dot("work").getAttribute("aria-pressed"), "true", "its dot is the open one already");
-  assert.equal(t.doc.querySelector(".t3plus-profiles-name").textContent, "Work", "and its name shows");
-  t.app.watcher.flush(); // a check mid-slide (Work's settings are drawn now)
-  assert.deepEqual(shown(view), [["needs", "Fix login"], ["idle"]], "the view going out stays as it is");
-  assert.equal(t.route(), "/env/a1", "T3 is not asked for the thread before the slide has started");
-  await t.started();
-  assert.equal(t.route(), "/env/b1", "then Work's thread opens, while the views move");
-  const canvas = t.doc.querySelector(".messages-timeline-scroll");
-  assert.deepEqual(t.anims.find((a) => a.el === canvas)?.keyframes.map((k) => k.opacity), [1, 0], "and the chat fades out with the slide");
-  t.finish();
-  assert.equal(t.copy(), null, "the copy is gone");
-  assert.equal(t.view(), view, "the view itself, not its copy, is on screen");
+  assert.equal(t.dot("work").getAttribute("aria-pressed"), "true");
+  assert.equal(t.doc.querySelector(".t3plus-profiles-name").textContent, "Work");
+  assert.equal(t.route(), "/env/b1");
+  assert.equal(t.view(), view);
   assert.equal(t.profiles.state.active, "work");
-  assert.deepEqual(shown(view), [["needs", "Deploy"], ["working", "Ship it"]], "showing Work's groups");
-  assert.equal(looks(view), looks(copy), "exactly as its copy did: no jump as it takes over");
-  assert.equal(view.style.transform, "");
+  assert.deepEqual(shown(view), [["needs", "Deploy"], ["working", "Ship it"]]);
+  assert.equal(t.copy(), null);
+  assert.deepEqual(t.anims, []);
+  assert.ok(t.list.hasAttribute("inert"), "the native list stays covered");
   assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
   t.profiles.stop();
 });
 
+test("a Status pick replaces the profile's queued thread before either mounts", async () => {
+  const t = await setup();
+  const posted = [];
+  t.win.scheduler = { postTask: (task) => posted.push(task) };
+  t.dot("work").click();
+  await t.clock.frames();
+  const row = t.view().querySelector('[data-thread="env:b2"]');
+  row.click();
+  assert.ok(row.hasAttribute("data-t3plus-opening"));
+  posted.shift()();
+  assert.equal(t.route(), "/env/a1");
+  await t.clock.frames();
+  posted.shift()();
+  assert.equal(t.route(), "/env/b2");
+  assert.ok(t.list.hasAttribute("inert"));
+  t.app.stop();
+});
+
 test("the copy of the Status view is inert, hidden from assistive tech, found by no lookup, and follows what T3 changes while it slides", async () => {
   const t = await setup();
-  t.dot("work").click();
+  t.wheel(90);
   const copy = t.copy();
   assert.equal(copy.getAttribute("aria-hidden"), "true");
   assert.ok(copy.hasAttribute("inert"));
   assert.equal(copy.querySelectorAll(FINDABLE.map((name) => `[${name}]`).join(", ")).length, 0, "no id, Tab stop, list reference or thread key in it");
   const rows = [...t.doc.querySelectorAll("[data-thread]")];
   assert.ok(rows.length && rows.every((b) => t.view().contains(b)), "a thread's row is the real view's only");
-  await t.started();
   // T3 draws Work's thread: its row in T3's (hidden) list is the open one now.
   t.list.querySelector('[data-sidebar-row="env:a1"]').removeAttribute("aria-current");
   t.list.querySelector('[data-sidebar-row="env:b1"]').setAttribute("aria-current", "page");
   t.app.watcher.flush();
   assert.equal(t.copy().querySelector('[aria-current="page"] .t3plus-status-title')?.textContent, "Ship it", "the copy shows it open");
   assert.equal(t.copy().querySelectorAll(FINDABLE.map((name) => `[${name}]`).join(", ")).length, 0, "drawn again, still found by nothing");
-  t.finish();
+  t.wheel(0);
   assert.equal(t.doc.querySelectorAll("[data-t3plus-profile-next]").length, 0, "none left after landing");
   assert.equal(t.view().querySelector('[aria-current="page"] .t3plus-status-title').textContent, "Ship it");
+  t.profiles.stop();
+});
+
+test("a painted Status swipe lands on the real view and drops the inert outgoing rows", async () => {
+  const t = await setup();
+  t.wheel(90);
+  await t.clock.frames();
+  t.wheel(0);
+  assert.deepEqual(shown(t.view()), [["needs", "Deploy"], ["working", "Ship it"]]);
+  assert.deepEqual(shown(t.copy()), [["needs", "Fix login"], ["idle"]]);
+  assert.equal(t.copy().querySelectorAll(FINDABLE.map((name) => `[${name}]`).join(", ")).length, 0);
+  assert.ok(t.copy().hasAttribute("inert"));
+  await t.clock.advance(250); // the finish event can be lost if the tab is hidden
+  assert.equal(t.copy(), null);
+  assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
   t.profiles.stop();
 });
 
@@ -207,20 +210,18 @@ test("swipes over the Status view one after another each switch, no click betwee
   let touch = null;
   const t = await setup({ rows: ROWS4, stored: FOUR, trackpad: { onBegin: (fn) => ((touch = fn), () => {}) } });
   const view = t.view();
-  const swipe = async (dx) => {
+  const swipe = (dx) => {
     touch(); // fingers on the pad: T3 reports the touch
     for (let i = 0; i < 40; i += 1) t.wheel(dx);
-    await t.started();
-    t.finish();
     for (const dxm of [7, 5, 3, 2]) t.wheel(dxm * Math.sign(dx)); // its momentum
   };
-  await swipe(8);
+  swipe(8);
   assert.equal(t.profiles.state.active, "work");
   assert.deepEqual(shown(view), [["working", "Thread B"]]);
-  await swipe(8);
+  swipe(8);
   assert.equal(t.profiles.state.active, "c", "straight after the first");
   assert.deepEqual(shown(view), [["working", "Thread C"]]);
-  await swipe(-8);
+  swipe(-8);
   assert.equal(t.profiles.state.active, "work", "and back the other way");
   assert.deepEqual(shown(view), [["working", "Thread B"]]);
   assert.equal(t.doc.querySelectorAll("[data-t3plus-profile-next]").length, 0);
@@ -238,37 +239,35 @@ test("the copy wears the next profile's own Status badges and bot style, and the
   const keeper = face(t.view(), "Keeper");
   assert.equal(keeper.hasAttribute("data-badge"), false, "Main: no Status badges");
   assert.equal(space.includes(keeper.getAttribute("data-t3plus-shape")), false, "Main: the classic bots");
-  t.dot("work").click();
+  t.wheel(90);
   const builder = face(t.copy(), "Builder");
   assert.ok(builder.hasAttribute("data-badge"), "Work's copy: with its Status badges");
   assert.ok(space.includes(builder.getAttribute("data-t3plus-shape")), "and its Space bots");
   t.app.watcher.flush();
   assert.equal(face(t.view(), "Keeper"), keeper);
   assert.equal(keeper.hasAttribute("data-badge"), false, "the view going out keeps Main's look");
-  await t.started();
-  t.finish();
+  t.wheel(0);
   const landed = face(t.view(), "Builder");
   assert.ok(landed.hasAttribute("data-badge"), "the view in Work's settings");
   assert.equal(landed.getAttribute("data-t3plus-shape"), builder.getAttribute("data-t3plus-shape"), "the same face as in its copy");
   t.profiles.stop();
 });
 
-test("Ctrl+Shift+digit slides the Status view too; with no Status view T3's list slides as before", async () => {
+test("Ctrl+Shift+digit switches Status and the native list without a slide", async () => {
   const t = await setup();
-  t.doc.body.dispatchEvent(new t.win.KeyboardEvent("keydown", { code: "Digit2", key: "2", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-  assert.ok(t.copy()?.classList.contains("t3plus-status-view"));
-  await t.started();
-  t.finish();
+  const key = (digit) => t.doc.body.dispatchEvent(new t.win.KeyboardEvent("keydown", { code: `Digit${digit}`, key: String(digit), ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  key(2);
+  assert.equal(t.copy(), null);
   assert.equal(t.profiles.state.active, "work");
-  // Back to T3's list: the list slides, its copy a copy of T3's list.
+  assert.deepEqual(shown(t.view()), [["needs", "Deploy"], ["working", "Ship it"]]);
   t.doc.querySelector(".t3plus-status-toggle").click();
   t.app.watcher.flush();
   assert.equal(t.view(), null);
-  t.dot("main").click();
-  assert.equal(t.copy()?.tagName, "UL", "a copy of T3's list");
-  assert.ok(t.anims.some((a) => a.el === t.list && !a.cancelled), "and T3's list slides");
-  t.anims.find((a) => a.el === t.list && !a.cancelled).finish();
+  key(1);
+  assert.equal(t.copy(), null);
   assert.equal(t.profiles.state.active, "main");
+  assert.equal(t.route(), "/env/a1");
+  assert.deepEqual(t.anims, []);
   t.profiles.stop();
 });
 
@@ -284,48 +283,37 @@ test("a switch over the Status view measures it once and reads no style of it or
   const styled = [];
   const computed = t.win.getComputedStyle;
   t.win.getComputedStyle = (el, ...rest) => (styled.push(el), computed(el, ...rest));
-  t.dot("work").click();
+  t.wheel(90);
   assert.equal(measured.filter((el) => el === view).length, 1, "measured once, before anything moved");
   assert.equal(styled.filter((el) => el.closest?.(".t3plus-status-view")).length, 0, "no style read of either view");
-  await t.started();
-  t.finish();
+  t.wheel(0);
   assert.equal(measured.filter((el) => el === view).length, 1, "nor measured again to land");
   t.profiles.stop();
 });
 
-test("the view turned off or on mid-slide: the slide lands at once, no copy left sliding over the other surface", async () => {
+test("changing views under the fingers drops the preview, leaving the live view interactive", async () => {
   const t = await setup();
   const toggle = () => t.doc.querySelector(".t3plus-status-toggle").click();
-  // Off while a dot's switch slides: it lands on Work, T3's list shows with nothing over it.
-  t.dot("work").click();
-  toggle();
-  assert.equal(t.copy(), null, "no Status view copy over T3's list");
-  assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
-  assert.equal(t.profiles.state.active, "work", "the switch made");
-  assert.equal(t.list.hasAttribute("data-t3plus-status-hidden"), false, "T3's list shows");
-  // On while T3's list slides: it lands, and the view shows Main's threads alone.
-  t.dot("main").click();
-  assert.ok(t.anims.some((a) => a.el === t.list && !a.cancelled), "T3's list slides");
-  toggle();
-  assert.equal(t.copy(), null, "no copy of T3's list over the view");
-  assert.equal(t.list.style.transform, "");
-  assert.equal(t.profiles.state.active, "main");
-  assert.deepEqual(shown(t.view()), [["needs", "Fix login"], ["idle"]]);
-  // Off under the fingers: the swipe goes back, the view as it was when shown again.
-  for (let i = 0; i < 5; i += 1) {
-    t.wheel(6);
-    await t.clock.advance(16);
-  }
   const view = t.view();
-  assert.ok(t.copy());
+  t.wheel(30);
+  assert.ok(t.copy()?.classList.contains("t3plus-status-view"));
   toggle();
   assert.equal(t.copy(), null);
-  assert.equal(view.style.transform, "", "not left moved");
-  assert.equal(t.profiles.state.active, "main", "not switched");
+  assert.equal(view.style.transform, "");
+  assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
+  assert.equal(t.list.hasAttribute("data-t3plus-status-hidden"), false);
+  assert.equal(t.profiles.state.active, "main");
+  await t.clock.advance(300);
+  t.wheel(30);
+  assert.equal(t.copy()?.tagName, "UL");
   toggle();
   t.app.watcher.flush();
+  assert.equal(t.copy(), null);
+  assert.equal(t.list.style.transform, "");
   assert.equal(t.view(), view);
-  assert.deepEqual(shown(view), [["needs", "Fix login"], ["idle"]], "drawn again (held no more)");
+  assert.deepEqual(shown(view), [["needs", "Fix login"], ["idle"]]);
+  t.dot("work").click();
+  assert.deepEqual(shown(view), [["needs", "Deploy"], ["working", "Ship it"]]);
   t.profiles.stop();
 });
 
@@ -338,12 +326,11 @@ test("on t3+'s Settings page the copy is drawn in the settings the view lands in
   t.doc.querySelector("[data-t3plus-settings-nav]").click();
   t.app.watcher.flush();
   assert.ok(t.doc.documentElement.hasAttribute(T3PLUS.settingsAttr), "Settings → t3+ open, editing All profiles");
-  t.dot("work").click();
+  t.wheel(90);
   const face = (view) => view.querySelector(".t3plus-status-face");
   assert.equal(face(t.copy()).hasAttribute("data-badge"), false, "the copy: All profiles' look, not Work's own badges");
   const copy = t.copy();
-  await t.started();
-  t.finish();
+  t.wheel(0);
   assert.equal(t.profiles.state.active, "work");
   assert.equal(face(t.view()).hasAttribute("data-badge"), false, "the view landed: the same");
   assert.equal(looks(t.view()), looks(copy), "no jump as it takes over");

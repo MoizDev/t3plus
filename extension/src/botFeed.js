@@ -7,8 +7,10 @@ import { createCachedFeed } from "./runtimeFetch.js";
 // read-only on T3's database). Format v1, as read here (other fields are ignored):
 //   { version: 1, generatedAt, environmentId,
 //     bots: { "<threadId>": { text, role, at, model?, computer?,
-//                              subagents?: [{ title, status }] } } }
+//                              subagents?: [{ title, status }], settled?, folders?: [key] } } }
 // subagents: the latest run's subagents while any of them is still working.
+// settled: T3 has it on its Settled shelf. folders: its project's possible sidebar folder
+// keys, the likeliest first (which profile it is in, when its row was never seen).
 // Keyed by thread id (the part of the sidebar key after "<environmentId>:").
 
 /** @returns {{ entries: Map<string, { text, role, at }>, generatedAt: string | null } | null} */
@@ -35,9 +37,12 @@ export function parseBotFeedText(text) {
     const spendUsd = Number(entry.spend?.usd);
     const spendTokens = Number(entry.spend?.tokens);
     const spend = Number.isFinite(spendUsd) && Number.isFinite(spendTokens) && spendTokens > 0 ? { usd: Math.max(0, spendUsd), tokens: Math.max(0, Math.round(spendTokens)) } : null;
+    const folders = (Array.isArray(entry.folders) ? entry.folders : []).slice(0, 6).filter((k) => typeof k === "string" && k && k.length <= 300);
     // Kept even when empty: an entry says the feed covers the thread (it has no
     // messages yet); a thread with none is one the feed does not cover.
     entries.set(threadId, {
+      settled: entry.settled === true,
+      folders,
       text: clean,
       role: entry.role === "user" ? "user" : "assistant",
       at: typeof entry.at === "string" ? entry.at.slice(0, 40) : null,
@@ -66,6 +71,17 @@ export function botPreviewText(feed, key) {
   if (!entry) return "";
   if (!entry.text) return "No messages yet";
   return entry.role === "user" ? `You: ${entry.text}` : entry.text;
+}
+
+/** Whether T3 has the thread settled: true or false, or null where the feed does not cover it. */
+export function botSettled(feed, key) {
+  const entry = feed?.entries.get(threadIdFromKey(key));
+  return entry ? entry.settled : null;
+}
+
+/** Its project's possible sidebar folder keys, the likeliest first ([] where the feed does not say). */
+export function botFolders(feed, key) {
+  return feed?.entries.get(threadIdFromKey(key))?.folders ?? [];
 }
 
 /** What the thread has cost so far ({ usd, tokens }), or null. */

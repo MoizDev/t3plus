@@ -78,6 +78,7 @@ export const T3_SELECTORS = Object.freeze({
   composerBanner: "[data-composer-banner-stack]",
   /** T3's terminal (the drawer and xterm's input): its keys belong to the program running there. */
   terminal: "[data-thread-terminal-drawer], [data-terminal-owner], .xterm",
+  terminalScreen: ".xterm",
   /** T3's command palette (⌘K) and its items. */
   commandPalette: '[data-command-palette="true"]',
   commandItem: '[data-slot="command-item"]',
@@ -118,6 +119,8 @@ export const T3_SELECTORS = Object.freeze({
   sidebarRow: "[data-sidebar-row]",
   /** <li> around a thread row. Value: thread key "<environmentId>:<threadId>". */
   threadItem: "[data-thread-item]",
+  threadButton: '[data-thread-item] [data-sidebar-row][role="button"]',
+  threadControl: 'button, a, input, textarea, select, [contenteditable="true"], [role="button"], [data-thread-selection-safe]',
   /** T3's ⌘ jump hint badge on a sidebar row (shown while the jump keys are held). */
   jumpHint: "[data-jump-hint]",
   /** T3's command palette and model picker, open: T3's thread keys do nothing then. */
@@ -259,6 +262,7 @@ export const T3_SELECTORS = Object.freeze({
   threadDetailsPanel: "aside[data-thread-details-panel]",
   /** Settings: the Appearance entry in the settings nav, the page's scroller and its sections' column. */
   settingsAppearanceLink: '[data-settings-section="/settings/appearance"]',
+  settingsButton: 'button[data-settings-section^="/settings/"]',
   /** The settings nav's entry for the page shown (T3 marks it so; its workspace focus looks for it too). */
   settingsNavCurrent: '[data-settings-section][aria-current="page"]',
   settingsPageScroll: "[data-settings-page-scroll]",
@@ -348,6 +352,8 @@ export const NON_THREAD_ROUTE_SEGMENTS = Object.freeze(["settings", "draft", "ne
 
 /** Attributes and ids t3+ owns. */
 export const T3PLUS = Object.freeze({
+  /** Instant text and interface feedback, off in Profiles only. */
+  fastAttr: "data-t3plus-fast",
   /** On <html>: "half-circle" | "image" while a background is shown. */
   modeAttr: "data-t3plus-backdrop",
   /** On <html>: present while the glass composer is on. */
@@ -430,6 +436,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     statusColors: false,
     /** A small tile on each bot's face that shows what its thread is doing (botArt.js botBadge). */
     statusBadges: false,
+    /** A search under T3's Settled shelf (src/settledSearch.js): the desktop app only. */
+    settledSearch: true,
     /** Subagents' faces under their bot: SAME_AS_BOT (its shape) or a BOT_SHAPES name. */
     subagentShape: SAME_AS_BOT,
     /** SAME_AS_BOT (its color, a status color too) or a pickable BOT_COLORS name. */
@@ -442,6 +450,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   home: Object.freeze({
     /** Activity, limits, spend and automations under the new-thread composer. */
     widgets: true,
+  }),
+  general: Object.freeze({
+    /** Profiles and nothing else of t3+'s (settings.js inUse); the other choices are kept for later. */
+    profilesOnly: false,
   }),
   demo: Object.freeze({
     /** Screenshot mode: stand-in titles, projects and message text (demoMode.js). */

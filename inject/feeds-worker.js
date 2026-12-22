@@ -37,8 +37,9 @@ computer = (process.env.T3PLUS_COMPUTER || computer || os.hostname() || "").slic
 computer = computer.slice(0, 1).toUpperCase() + computer.slice(1);
 cfg.computer = computer;
 
+const dbPath = path.join(cfg.t3Home, "userdata", "statev2.sqlite");
 function db() {
-  return new DatabaseSync(path.join(cfg.t3Home, "userdata", "statev2.sqlite"), { readOnly: true });
+  return new DatabaseSync(dbPath, { readOnly: true });
 }
 const json = (s) => { try { return JSON.parse(s); } catch { return null; } };
 // T3's database version, its last migration: what T3 0.1.14 changed is read its new way only on
@@ -603,7 +604,14 @@ function bots(ids) {
     // not an arbitrary set.
     const manual = ids.slice(0, MAX_BOTS);
     const rank = new Map(manual.map((id, i) => [id, i]));
-    const rows = conn.prepare("SELECT thread_id, title, payload_json FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND archived_at IS NULL AND (title LIKE ? OR thread_id IN (" + manual.map(() => "?").join(",") + "))").all("%" + MARKER + "%", ...manual);
+    const rows = conn.prepare("SELECT thread_id, project_id, title, payload_json FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND archived_at IS NULL AND (title LIKE ? OR thread_id IN (" + manual.map(() => "?").join(",") + "))").all("%" + MARKER + "%", ...manual);
+    const envId = environmentId();
+    const newer = isNewerT3(migrationOf(conn));
+    // Each project's sidebar folder keys, worked out once a publish (null: not known; a
+    // database without the projects' folders gives none, and the bots their messages still).
+    let rootOf = null;
+    try { rootOf = conn.prepare("SELECT workspace_root AS root FROM projection_projects WHERE project_id = ? AND deleted_at IS NULL"); } catch {}
+    const folders = new Map(); // project id -> its folder keys
     const isBot = (title) => { const w = String(title || "").split(/\s+/).filter(Boolean); return w.length > 0 && (w[0] === MARKER || w[w.length - 1] === MARKER); };
     // Read one at a time, newest first, until one has text (most often the first).
     const messages = conn.prepare("SELECT role, created_at, payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role IN ('assistant', 'user') ORDER BY created_at DESC LIMIT 6");
@@ -614,8 +622,19 @@ function bots(ids) {
     const wanted = rows.filter((row) => isBot(row.title) || rank.has(row.thread_id));
     const out = {};
     for (const row of wanted.slice(0, MAX_BOTS)) {
-      const selection = json(row.payload_json)?.modelSelection || {};
+      const payload = json(row.payload_json) || {};
+      const selection = payload.modelSelection || {};
       const entry = { text: "", role: "assistant", at: null, model: modelLabel(String(selection.model || "")), computer: cfg.computer };
+      // Settled by hand, or by T3 itself, unless made active again (T3's rule, as threadStatuses).
+      if (payload.settledOverride === "settled" || (payload.settledAt && payload.settledOverride !== "active")) entry.settled = true;
+      // Its project's sidebar folder keys: which profile it is in, for Settings' list of bots.
+      if (rootOf && row.project_id) {
+        if (!folders.has(row.project_id)) {
+          const root = rootOf.get(row.project_id)?.root;
+          folders.set(row.project_id, typeof root === "string" && root ? folderKeys(root, envId, newer) : []);
+        }
+        if (folders.get(row.project_id).length) entry.folders = folders.get(row.project_id);
+      }
       for (const m of messages.iterate(row.thread_id)) {
         const text = plain(String(json(m.payload_json)?.text || ""));
         if (text) { Object.assign(entry, { text, role: m.role, at: m.created_at }); break; }
@@ -869,6 +888,184 @@ async function readT3() {
       }
     };
   });
+}
+
+// ---------- Searching T3's Settled shelf ----------
+// What T3 lists on its Settled shelf: threads of their own (no subagent or side chat) that are
+// settled, by hand or by T3 (T3's rule, as threadStatuses). Each word of the search is looked
+// for in the thread's title and its project's name; failing that, the whole search in what was
+// said in it. The newest settled first, at most SEARCH_MAX (and whether there were more).
+const SEARCH_MAX = 40;
+const SETTLED_SQL = `t.deleted_at IS NULL AND t.archived_at IS NULL
+  AND (json_extract(t.payload_json, '$.settledOverride') = 'settled' OR (json_extract(t.payload_json, '$.settledAt') IS NOT NULL AND coalesce(json_extract(t.payload_json, '$.settledOverride'), '') != 'active'))
+  AND (json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL OR (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'fork' AND coalesce(json_extract(t.payload_json, '$.lineage.sideChat'), 0) = 0))`;
+const likeOf = (text) => "%" + text.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+// One read-only connection while typing. data_version can only be compared on
+// the same connection. No transaction stays open between keys. Discard the
+// snapshot after any commit, a database replacement or ten seconds of inactivity.
+let search = null;
+function endSearch() {
+  if (!search) return;
+  clearTimeout(search.timer);
+  search.conn.close();
+  search = null;
+}
+function searchSource() {
+  const { dev, ino } = fs.statSync(dbPath);
+  if (search && (dev !== search.dev || ino !== search.ino)) endSearch();
+  search ??= { dev, ino, conn: db() };
+  clearTimeout(search.timer);
+  search.timer = setTimeout(endSearch, 10_000);
+  search.timer.unref();
+  const { conn } = search;
+  const version = conn.prepare("PRAGMA data_version").get().data_version;
+  if (search.version !== version) {
+    search.rows = conn.prepare(`SELECT t.thread_id AS id, t.title, coalesce(json_extract(t.payload_json, '$.settledAt'), t.updated_at) AS at, p.title AS project
+      FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON p.project_id = t.project_id
+      WHERE ${SETTLED_SQL} ORDER BY at DESC`).all();
+    search.messages = conn.prepare(`SELECT json_extract(payload_json, '$.text') AS message_text FROM orchestration_v2_projection_messages
+      WHERE thread_id = ? AND role IN ('user', 'assistant') AND payload_json LIKE ? ESCAPE '\\'
+        AND CASE WHEN json_valid(payload_json) THEN message_text LIKE ? ESCAPE '\\' ELSE 0 END
+      ORDER BY created_at DESC`);
+    search.version = version;
+  }
+  return search;
+}
+function searchSettled(query) {
+  const q = typeof query === "string" ? query.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 200) : "";
+  if (!q) return { query: q, results: [], more: false };
+  const words = q.split(" ").slice(0, 8);
+  const pattern = likeOf(q);
+  try {
+    const envId = environmentId();
+    const { rows, messages } = searchSource();
+    const all = [];
+    for (const row of rows) {
+      const name = `${row.title || ""} ${row.project || ""}`.toLowerCase();
+      if (words.every((word) => name.includes(word))) all.push(row);
+      // Only remember a miss, never message bodies. A longer phrase cannot
+      // occur in a thread that did not contain its shorter prefix.
+      else if (!row.miss || !q.startsWith(row.miss)) {
+        let matched = false;
+        for (const message of messages.iterate(row.id, pattern, pattern)) {
+          const text = plain(message.message_text);
+          const at = text.toLowerCase().indexOf(q);
+          if (at < 0) continue; // a JSON key or other metadata, not the message
+          const from = Math.max(0, at - 30);
+          all.push({ ...row, snippet: (from ? "…" : "") + text.slice(from, at + q.length + 60).trim() });
+          matched = true;
+          break;
+        }
+        if (!matched) row.miss = q;
+      }
+      if (all.length > SEARCH_MAX) break;
+    }
+    return {
+      query: q,
+      more: all.length > SEARCH_MAX,
+      results: all.slice(0, SEARCH_MAX).map((r) => ({
+        key: envId ? `${envId}:${r.id}` : r.id,
+        title: String(r.title || "Untitled").replace(/\s+/g, " ").trim().slice(0, 120),
+        project: String(r.project || "").replace(/\s+/g, " ").trim().slice(0, 60),
+        at: typeof r.at === "string" ? r.at : null,
+        ...(r.snippet ? { snippet: r.snippet.slice(0, 140) } : {}),
+      })),
+    };
+  } catch (error) {
+    endSearch();
+    throw error;
+  }
+}
+
+// ---------- A bot's color on its project's icon ----------
+// A bot given a color in Settings paints its project's icon in T3 that color too: the icon T3
+// draws for the project (its letters on a colored tile) becomes T3's own monogram icon in that
+// color, through T3's API as T3's project settings do. Left alone: "No project", a project whose
+// icon is an emoji or a picture of its own (a favicon that is not one of T3's letter tiles), and
+// a thread from another machine (not in this database).
+const ICON_COLORS = new Set(["gray", "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky", "blue", "indigo", "violet", "purple", "fuchsia", "pink", "rose"]);
+// T3's letter tile: a colored square with at most two letters on it, nothing else.
+function letterTile(file) {
+  try {
+    if (!/\.svg$/i.test(file) || fs.statSync(file).size > 4096) return null;
+    const svg = fs.readFileSync(file, "utf8");
+    if (/<(image|path|g|circle|polygon|use)\b/i.test(svg) || !/<rect\b[^>]*\bfill="#[0-9a-f]{3,8}"/i.test(svg)) return null;
+    const texts = [...svg.matchAll(/<text\b[^>]*>([^<]*)<\/text>/gi)];
+    return texts.length === 1 && /^\S{1,2}$/u.test(texts[0][1].trim()) ? texts[0][1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+// Initials as T3's tiles have them: the first letters of the first two words, else the first two.
+function initials(title) {
+  const words = String(title || "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const text = words.length > 1 ? [...words[0]][0] + [...words[1]][0] : [...(words[0] || "?")].slice(0, 2).join("");
+  return text.toUpperCase();
+}
+/** The icon a thread's project should get for `color`: { projectId, icon }, or { skip: why }. */
+function projectIconFor(threadId, color) {
+  const conn = db();
+  try {
+    const thread = conn.prepare("SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id = ? AND deleted_at IS NULL").get(threadId);
+    if (!thread?.project_id) return { skip: "no such thread here" };
+    const p = conn.prepare("SELECT project_id AS id, title, workspace_root AS root, favicon_path AS favicon, project_icon_json AS icon FROM projection_projects WHERE project_id = ? AND deleted_at IS NULL").get(thread.project_id);
+    if (!p) return { skip: "no project" };
+    const scratch = path.join(cfg.t3Home, "scratch");
+    if (p.root === scratch || String(p.root).startsWith(scratch + path.sep)) return { skip: "No project" };
+    const now = p.icon ? json(p.icon) : null;
+    let icon;
+    if (now?.kind === "monogram" && typeof now.text === "string") icon = { kind: "monogram", text: now.text, color };
+    else if (now?.kind === "lucide" && typeof now.name === "string") icon = { kind: "lucide", name: now.name, color };
+    else if (now) return { skip: "an icon of its own" };
+    else if (p.favicon) {
+      const text = letterTile(p.favicon);
+      if (!text) return { skip: "a picture of its own" };
+      icon = { kind: "monogram", text, color };
+    } else icon = { kind: "monogram", text: initials(p.title), color };
+    if (now && JSON.stringify(now) === JSON.stringify(icon)) return { skip: "already that color" };
+    return { projectId: p.id, icon };
+  } finally {
+    conn.close();
+  }
+}
+async function setProjectColor(threadId, color) {
+  if (typeof threadId !== "string" || !threadId || threadId.length > 300 || !ICON_COLORS.has(color)) return { skip: "bad request" };
+  const want = projectIconFor(threadId, color);
+  if (!want.projectId) return want;
+  // A session of its own, for this change only, revoked once it is made.
+  const runtime = JSON.parse(fs.readFileSync(path.join(t3Home, "userdata", "server-runtime.json"), "utf8"));
+  const base = "127.0.0.1:" + (runtime.port || 3773);
+  const env = await (await fetch("http://" + base + "/.well-known/t3/environment", { signal: AbortSignal.timeout(10000) })).json();
+  const issued = await run(["auth", "session", "issue", "--base-dir", t3Home, "--ttl", "2m", "--label", "t3plus project color", "--json", "--scope", "orchestration:operate"]);
+  let session;
+  try {
+    session = JSON.parse(issued.slice(issued.indexOf("{"), issued.lastIndexOf("}") + 1));
+  } catch (e) {
+    const id = (/"sessionId"\s*:\s*"([^"]+)"/.exec(issued) || [])[1];
+    if (id) revoke(id);
+    throw e;
+  }
+  if (!session.token || !session.sessionId) throw new Error("T3 issued no session");
+  try {
+    return await new Promise((resolve, reject) => {
+      const ws = new WebSocket("ws://" + base + "/ws?orchestrationProtocol=" + (env.orchestrationProtocolVersion || 1), { headers: { Authorization: "Bearer " + session.token } });
+      const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error("T3 API timed out")); }, 15000);
+      ws.onerror = () => { clearTimeout(timer); reject(new Error("T3 API connection failed")); };
+      ws.onopen = () => ws.send(JSON.stringify({ _tag: "Request", id: "icon", tag: "projects.mutate", headers: [], payload: { type: "project.update", commandId: crypto.randomUUID(), projectId: want.projectId, projectIcon: want.icon } }));
+      ws.onmessage = (event) => {
+        let frame;
+        try { frame = JSON.parse(String(event.data)); } catch { return; }
+        if (frame?._tag === "Ping") { try { ws.send('{"_tag":"Pong"}'); } catch {} return; }
+        if (frame?._tag !== "Exit" || String(frame.requestId) !== "icon") return;
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        if (frame.exit?._tag === "Success") resolve({ projectId: want.projectId, color });
+        else reject(new Error("T3 did not change the project's icon"));
+      };
+    });
+  } finally {
+    revoke(session.sessionId);
+  }
 }
 
 // ---------- Shaping (same as the Python publisher) ----------
@@ -1656,18 +1853,21 @@ function threadStatuses(envId) {
     // 0.1.14 on, by the host an ssh alias names first), its folder on this machine (T3's key
     // for a folder that is no repository), T3's scratch folder ("No project").
     const projects = {};
-    const scratch = path.join(cfg.t3Home, "scratch");
     for (const p of conn.prepare("SELECT project_id AS id, title, workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL").all()) {
       if (!used.has(p.id)) continue;
-      const remote = repoRemote(p.root);
-      const resolved = newer && remote?.url ? sshResolvedKey(remote.url) : null;
-      const keys = [...new Set([resolved, remote?.key, envId && `${envId}:${p.root}`, p.root === scratch || p.root.startsWith(scratch + path.sep) ? "\u0000no-project" : null].filter(Boolean))];
-      projects[p.id] = { title: String(p.title || "").replace(/\s+/g, " ").trim().slice(0, 60), keys };
+      projects[p.id] = { title: String(p.title || "").replace(/\s+/g, " ").trim().slice(0, 60), keys: folderKeys(p.root, envId, newer) };
     }
     return { threads: published, projects };
   } finally {
     conn.close();
   }
+}
+/** A project's possible sidebar folder keys (its folder on this machine is `root`), the likeliest first. */
+function folderKeys(root, envId, newer) {
+  const remote = repoRemote(root);
+  const resolved = newer && remote?.url ? sshResolvedKey(remote.url) : null;
+  const scratch = path.join(cfg.t3Home, "scratch");
+  return [...new Set([resolved, remote?.key, envId && `${envId}:${root}`, root === scratch || root.startsWith(scratch + path.sep) ? "\u0000no-project" : null].filter(Boolean))];
 }
 let lastThreads = null; // stable() of the statuses last written
 function publishThreads() {
@@ -1738,8 +1938,11 @@ const OPS = {
   bots: (args) => publishBots(args.ids),
   threads: () => publishThreads(),
   home: () => publishHome(),
+  projectColor: (args) => setProjectColor(args?.threadId, args?.color),
+  searchSettled: (args) => searchSettled(args?.query),
   // t3+ turned off or replaced: the T3 session revoked, the spend cache written as it is.
   dispose: () => {
+    endSearch();
     dropSession();
     writeSpendCache();
     return null;

@@ -5,9 +5,10 @@ import { PROFILE_COLORS, profileHex } from "./profiles.js";
 import { PROFILE_ICONS, profileIconSvg } from "./profileIcons.js";
 import { applyAvatarVars, botPaintColor, PROJECT_COLOR, resolveBotPresentation, shownBotPrefs, subagentFace } from "./bots.js";
 import { APPEARANCE_ROUTE, BOT_COLORS, BOT_SHAPES, BOT_STYLES, DEFAULT_BOT_MARKER, IMAGE_LIMITS, PICKABLE_BOT_COLORS, SAME_AS_BOT, T3_SELECTORS, T3PLUS } from "./config.js";
-import { createBuilder, setAttr, setHidden, setText, uniqueId as id } from "./dom.js";
+import { createBuilder, setAttr, setHidden, setText, setVar, uniqueId as id } from "./dom.js";
 import { createBadgeSample, createGlowSwatches, createStatusColorsSample, createSubagentSample, drawStyleFace, glowColorCss, glowSwatch, styleFace } from "./settingsPreviews.js";
 import { ALL, isBaseScope } from "./settingsScopes.js";
+import { inUse } from "./settings.js";
 
 // lucide icons (T3's set) for the scope bar.
 const SVG = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -124,7 +125,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     const input = h("input", { type: "range", min: String(min), max: String(max), step: String(step), id: inputId, class: "t3plus-slider", "aria-label": label });
     const paint = () => {
       setText(output, format(Number(input.value)));
-      input.style.setProperty("--t3plus-slider-progress", `${((Number(input.value) - min) / (max - min)) * 100}%`);
+      setVar(input, "--t3plus-slider-progress", `${((Number(input.value) - min) / (max - min)) * 100}%`);
     };
     input.addEventListener("input", () => {
       paint();
@@ -135,7 +136,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
       input,
       output,
       set(value) {
-        if (doc.activeElement !== input) input.value = String(value);
+        if (doc.activeElement !== input && input.value !== String(value)) input.value = String(value);
         paint();
       },
     };
@@ -634,6 +635,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
   const botsToggle = switchButton("Bot rows", (on) => actions.setSidebarFeature("bots", on));
   const botsDefaultToggle = switchButton("Every thread is a bot", (on) => actions.setSidebarFeature("botsDefault", on));
   const profilesToggle = switchButton("Profiles", (on) => actions.setSidebarFeature("profiles", on));
+  const profilesOnlyToggle = switchButton("Profiles only", (on) => actions.setProfilesOnly(on));
   // Each style with a face of its own, drawn on the first update (the panel is made at start,
   // and Settings may never be opened).
   const styleFaces = new Map();
@@ -647,6 +649,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
   const homeToggle = switchButton("Usage widgets", (on) => actions.setHomeWidgets(on));
   const statusColorsToggle = switchButton("Status colors", (on) => actions.setSidebarFeature("statusColors", on));
   const statusBadgesToggle = switchButton("Status badges", (on) => actions.setSidebarFeature("statusBadges", on));
+  const settledSearchToggle = switchButton("Settled search", (on) => actions.setSidebarFeature("settledSearch", on));
   const statusColorsSample = createStatusColorsSample(h);
   const badgeSample = createBadgeSample(h);
   const subagentSample = createSubagentSample(h);
@@ -658,6 +661,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
   const healthText = h("p", { class: "t3plus-row-desc t3plus-health", role: "status", "aria-live": "polite" });
   const featuresCard = h("div", { class: "t3plus-card" }, [
     row({ title: "Status", extra: healthText }),
+    row({ title: "Profiles only", description: "Turns off everything else: background, glass, bots, usage widgets, bubble color, the Status view and the settled search. Your choices come back when you turn it off.", control: profilesOnlyToggle, shared: true }),
     row({ title: "Bot rows", description: "Bots get a face and show their latest message.", control: botsToggle, paths: ["sidebar.bots"] }),
     row({ title: "Every thread is a bot", description: `When off, only titles starting with ${DEFAULT_BOT_MARKER} are bots.`, control: botsDefaultToggle, paths: ["sidebar.botsDefault"] }),
     row({ title: "Profiles", description: "Switch with a dot, a two-finger swipe, or Ctrl+Shift+1–9. Right-click a dot to rename it.", control: profilesToggle, shared: true }),
@@ -671,6 +675,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
       paths: ["sidebar.subagentShape", "sidebar.subagentColor"],
     }),
     row({ title: "Usage widgets", description: "Usage and limits under the new-thread composer.", control: homeToggle, paths: ["home.widgets"] }),
+    ...(desktop ? [row({ title: "Settled search", description: "Search every settled thread, by title, project or what was said, from under Settled in the sidebar.", control: settledSearchToggle, paths: ["sidebar.settledSearch"] })] : []),
   ]);
 
   // ---------- Changelog ----------
@@ -720,12 +725,76 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
   const botsSearch = h("input", { type: "search", class: "t3plus-bots-search", placeholder: "Search bots", "aria-label": "Search bots" });
   const botsList = h("div", { class: "t3plus-bots", role: "listbox", "aria-label": "Bots" });
   const botsNone = h("p", { class: "t3plus-bots-none", text: "No bot matches." });
+  // Filters under the search, as chips: a profile (each bot's, from its folder; one out of
+  // any folder is in every profile) and whether T3 has it settled. One chip picked in each
+  // row; arrow keys move along it. Not kept: Settings opens on all of them.
+  const chipRow = (label) => {
+    const el = h("div", { class: "t3plus-bots-filter", role: "radiogroup", "aria-label": label });
+    rovingRow(el);
+    let value = ALL;
+    const paint = () => {
+      for (const chip of el.children) {
+        const on = chip.dataset.value === value;
+        setAttr(chip, "aria-checked", String(on));
+        if (chip.tabIndex !== (on ? 0 : -1)) chip.tabIndex = on ? 0 : -1;
+      }
+    };
+    const row = {
+      el,
+      get value() {
+        return value;
+      },
+      set(next) {
+        value = [...el.children].some((c) => c.dataset.value === next) ? next : ALL;
+        paint();
+      },
+      /** [[value, text, color?]]: the chips, the one picked kept picked if it is still there. */
+      setChoices(choices) {
+        el.replaceChildren(...choices.map(([v, text, color]) => {
+          const chip = h("button", { type: "button", class: "t3plus-bots-chip", role: "radio", "data-value": v }, [
+            color ? h("span", { class: "t3plus-bots-chip-dot", style: `background:${color}`, "aria-hidden": "true" }) : null,
+            h("span", { text }),
+          ]);
+          chip.addEventListener("click", () => {
+            row.set(v);
+            filterBots();
+          });
+          return chip;
+        }));
+        row.set(value);
+      },
+    };
+    return row;
+  };
+  const profileFilter = chipRow("Profile");
+  const settledFilter = chipRow("Settled");
+  settledFilter.setChoices([[ALL, "All"], ["active", "Not settled"], ["settled", "Settled"]]);
+  const botsFilters = h("div", { class: "t3plus-bots-filters" }, [profileFilter.el, settledFilter.el]);
+  let profileChoices = ""; // the profile chips as last set
+  /** The profiles the filter offers ([] with profiles off, or one: the row goes). */
+  function setProfileChoices(profiles) {
+    const sig = JSON.stringify(profiles.map((p) => [p.id, p.name, p.color]));
+    if (sig === profileChoices) return;
+    profileChoices = sig;
+    profileFilter.setChoices([[ALL, "All"], ...profiles.map((p) => [p.id, p.name, p.color])]);
+    setHidden(profileFilter.el, profiles.length < 2);
+  }
+  /** Whether a bot shows: its name has the search in it, and it is in the profile and state picked. */
+  function passes(bot, q) {
+    if (q && !bot.view.label.toLowerCase().includes(q)) return false;
+    const profile = profileFilter.el.hidden ? ALL : profileFilter.value;
+    if (profile !== ALL && bot.profile != null && bot.profile !== profile) return false;
+    const settled = settledFilter.value;
+    return settled === ALL || (settled === "settled") === Boolean(bot.settled);
+  }
   // Not a live region: the picked bot is announced as its option is, and a working bot's
   // streaming message would be read out again and again.
   const botSlot = h("div", { class: "t3plus-bot-slot", id: id("bot-editor"), role: "region", "aria-label": "Bot picked" });
   const botsEmpty = h("p", { class: "t3plus-row-desc t3plus-bots-empty" });
   const botStatus = h("p", { class: "t3plus-status", role: "status", "aria-live": "polite" });
-  const botsBoth = h("div", { class: "t3plus-bots-both" }, [h("div", { class: "t3plus-bots-side" }, [botsSearch, botsList, botsNone]), botSlot]);
+  // Bots given a color of their own back on their project's (a project's badge recolored in
+  // T3 then shows on its bots). There only while some bot has a color of its own.
+  const botsBoth = h("div", { class: "t3plus-bots-both" }, [h("div", { class: "t3plus-bots-side" }, [botsSearch, botsFilters, botsList, botsNone]), botSlot]);
   const botsCard = h("div", { class: "t3plus-card" }, [
     row({ title: "Bots", description: "Pick one to change its shape or color.", extra: h("div", { class: "t3plus-bots-body" }, [botsEmpty, botsBoth, botStatus]), shared: true }),
   ]);
@@ -891,7 +960,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
         setText(meta, next.meta ?? "");
         setHidden(meta, !next.meta);
         // 48px: a blob from its SVG sheet (the drawn ones are made for faces up to 32px).
-        applyAvatarVars(face, { ...view, fill: botArt(view.paint, view.shape, view.mood, { vector: true }).url });
+        applyAvatarVars(face, { ...view, sheet: null, fill: botArt(view.paint, view.shape, view.mood, { vector: true }).url });
         for (const s of shapeSets) s.group.name(view.label);
         colors.name(view.label);
         const shape = view.shape; // the bot's own pick, or the one it was given
@@ -950,29 +1019,36 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
       }
     }
   });
+  let tabStop = null;
+  let firstShown = null;
+  function moveTabStop() {
+    const picked = botEntries.get(openBot)?.chip;
+    const next = picked && !picked.hidden ? picked : firstShown;
+    if (next === tabStop) return;
+    if (tabStop) tabStop.tabIndex = -1;
+    if (next) next.tabIndex = 0;
+    tabStop = next;
+  }
   function filterBots() {
     const q = botsSearch.value.trim().toLowerCase();
-    let any = false;
-    for (const e of botEntries.values()) {
-      const hide = Boolean(q) && !e.bot.view.label.toLowerCase().includes(q);
-      setHidden(e.chip, hide);
-      any ||= !hide;
+    firstShown = null;
+    for (const key of botOrder) {
+      const { bot, chip } = botEntries.get(key);
+      const visible = passes(bot, q);
+      setHidden(chip, !visible);
+      if (visible) firstShown ??= chip;
     }
-    setHidden(botsNone, any || !botEntries.size);
-    // The Tab stop is the picked bot; searched out, the first one shown (else none to reach).
-    const pickedChip = openBot ? botEntries.get(openBot)?.chip : null;
-    const stop = pickedChip && !pickedChip.hidden ? pickedChip : botsList.querySelector(".t3plus-bot-pick:not([hidden])");
-    for (const e of botEntries.values()) {
-      const want = e.chip === stop ? 0 : -1;
-      if (e.chip.tabIndex !== want) e.chip.tabIndex = want;
-    }
+    setHidden(botsNone, Boolean(firstShown) || !botEntries.size);
+    moveTabStop();
   }
 
   function setOpenBot(key) {
     const entry = key ? botEntries.get(key) : null;
+    const previous = botEntries.get(openBot);
+    if (previous && previous !== entry) setAttr(previous.chip, "aria-selected", "false");
     openBot = entry ? key : null;
-    for (const [k, e] of botEntries) setAttr(e.chip, "aria-selected", String(k === openBot));
-    filterBots(); // the Tab stop (the one picked, unless the search hides it)
+    if (entry) setAttr(entry.chip, "aria-selected", "true");
+    moveTabStop();
     if (!entry) {
       botSlot.replaceChildren();
       return;
@@ -983,7 +1059,9 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     if (botSlot.firstElementChild !== botEditor.element) botSlot.replaceChildren(botEditor.element);
   }
 
+  let drawnBots = null;
   function updateBots(list) {
+    if (drawnBots?.length === list.length && list.every((bot, i) => bot === drawnBots[i])) return;
     const bots = [...list].sort((a, b) => BY_NAME.compare(a.view.label, b.view.label) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     const order = bots.map((b) => b.key);
     setHidden(botsBoth, !bots.length);
@@ -993,7 +1071,8 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
       const focusedKey = focused?.dataset.botKey ?? null;
       const openIndex = botOrder.indexOf(openBot);
       botOrder = order;
-      for (const key of [...botEntries.keys()]) if (!order.includes(key)) botEntries.delete(key);
+      const kept = new Set(order);
+      for (const key of botEntries.keys()) if (!kept.has(key)) botEntries.delete(key);
       botsList.replaceChildren(
         ...bots.map((bot) => {
           if (!botEntries.has(bot.key)) botEntries.set(bot.key, createBotEntry(bot));
@@ -1007,7 +1086,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
         const hadFocus = botSlot.contains(doc.activeElement) || (focusedKey !== null && !botEntries.has(focusedKey));
         openBot = null;
         const q = botsSearch.value.trim().toLowerCase();
-        const shown = order.filter((k) => !q || botEntries.get(k).bot.view.label.toLowerCase().includes(q));
+        const shown = order.filter((k) => passes(botEntries.get(k).bot, q));
         const pool = shown.length ? shown : order;
         const next = pool[Math.min(Math.max(pool.indexOf(order[Math.min(Math.max(openIndex, 0), order.length - 1)]), 0), pool.length - 1)] ?? null;
         setOpenBot(next);
@@ -1026,10 +1105,9 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     }
     // Always one picked: the first, until another is.
     if (!openBot && order.length) setOpenBot(order[0]);
-    else if (openBot) {
-      botEditor?.update(botEntries.get(openBot).bot); // the picked one's details, up to date
-      filterBots();
-    } else filterBots();
+    else if (openBot) botEditor?.update(botEntries.get(openBot).bot);
+    filterBots();
+    drawnBots = list.slice();
   }
 
   // ---------- Profiles: an icon and three colors each ----------
@@ -1318,7 +1396,12 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     const { settings, image, imageUrl, message } = state;
     updateUpdateCard(state.update ?? null);
     const g = settings.composerGradient;
-    setAttr(backgroundToggle, "aria-checked", String(g.enabled));
+    // Profiles only: the switches it turns off show off, and wait (the choices are kept).
+    const only = Boolean(settings.general?.profilesOnly);
+    const drawn = inUse(settings);
+    setAttr(profilesOnlyToggle, "aria-checked", String(only));
+    for (const el of [backgroundToggle, glassToggle, botsToggle, homeToggle, profilesToggle, settledSearchToggle]) if (el.disabled !== only) el.disabled = only;
+    setAttr(backgroundToggle, "aria-checked", String(drawn.composerGradient.enabled));
     for (const [value, input] of Object.entries(modeInputs)) input.checked = g.mode === value;
     setHidden(imageRow, g.mode !== "image");
     // The glow's color has nothing to color under an image.
@@ -1326,12 +1409,13 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     glow.update(g.accent);
     bubbles.update(settings.chat.bubble);
     profileAccents = state.profileAccents ?? {};
-    glowOn = g.enabled && g.mode !== "image";
+    glowOn = drawn.composerGradient.enabled && g.mode !== "image";
     updateProfiles(state.profiles ?? null, Boolean(settings.demo?.enabled));
     if (state.scope) paintScope(state.scope);
 
     const usingUpload = g.imageSource === "upload" && image;
-    thumb.style.backgroundImage = imageUrl ? `url("${imageUrl.replace(/"/g, '\\"')}")` : "";
+    const picture = imageUrl ? `url("${imageUrl.replace(/"/g, '\\"')}")` : "";
+    if (thumb.style.backgroundImage !== picture) thumb.style.backgroundImage = picture;
     // The sample's light version, shown by content.css on a light page (an upload has none).
     const lightUrl = !usingUpload && state.imageLightUrl ? `url("${state.imageLightUrl.replace(/"/g, '\\"')}")` : "";
     if (thumb.style.getPropertyValue("--t3plus-thumb-light") !== lightUrl) {
@@ -1356,13 +1440,13 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     setHidden(ditherSizeRow, !g.dither);
     paintGlowSwatches({ look, size: g.ditherSize, accent: g.accent });
 
-    setAttr(glassToggle, "aria-checked", String(settings.glass.enabled));
+    setAttr(glassToggle, "aria-checked", String(drawn.glass.enabled));
     glassStrength.set(settings.glass.strength);
     setHidden(glassStrengthRow, !settings.glass.enabled);
 
-    setAttr(preview, "data-backdrop", g.enabled ? g.mode : "off");
+    setAttr(preview, "data-backdrop", drawn.composerGradient.enabled ? g.mode : "off");
     updatePreviewBots(state.bots ?? [], settings.sidebar);
-    setAttr(preview, "data-glass", String(settings.glass.enabled));
+    setAttr(preview, "data-glass", String(drawn.glass.enabled));
     setText(status, settings.demo.enabled && image?.name && message ? message.split(image.name).join("your image") : message);
 
     // Sidebar
@@ -1371,12 +1455,13 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     // The parts not found, for a bug report: on hover, not in the words.
     setAttr(healthText, "title", problems.length ? problems.map((p) => `${p.feature}: ${p.missing.join(", ")}`).join("\n") : null);
     healthText.toggleAttribute("data-problem", problems.length > 0);
-    setAttr(botsToggle, "aria-checked", String(settings.sidebar.bots));
+    setAttr(botsToggle, "aria-checked", String(drawn.sidebar.bots));
     setAttr(botsDefaultToggle, "aria-checked", String(settings.sidebar.botsDefault));
     setAttr(profilesToggle, "aria-checked", String(settings.sidebar.profiles));
     for (const [value, input] of Object.entries(botStyleInputs)) input.checked = settings.sidebar.botStyle === value;
     drawStyleFaces();
-    setAttr(homeToggle, "aria-checked", String(settings.home.widgets));
+    setAttr(homeToggle, "aria-checked", String(drawn.home.widgets));
+    setAttr(settledSearchToggle, "aria-checked", String(drawn.sidebar.settledSearch));
     setAttr(statusColorsToggle, "aria-checked", String(settings.sidebar.statusColors));
     setAttr(statusBadgesToggle, "aria-checked", String(settings.sidebar.statusBadges));
     statusColorsSample.update(settings.sidebar.statusColors);
@@ -1392,6 +1477,9 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
       ? ""
       : `No bots yet. Start a thread's title with ${marker}.`);
     setHidden(botsEmpty, bots.length > 0);
+    const choices = profileChoices;
+    setProfileChoices(state.scope?.profiles ?? []);
+    if (choices !== profileChoices || botsWearStatus !== settings.sidebar.statusColors) drawnBots = null;
     botsWearStatus = settings.sidebar.statusColors;
     updateBots(bots);
     setText(botStatus, state.botMessage);
@@ -1404,14 +1492,17 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     profilePreviewAccent: () => (profiles && !profilesCard.hidden ? (profileAccents[editing] ?? null) : null),
     /**
      * Leaving Settings (or t3+ stopping): an open menu closes, with its listener on the
-     * document; the search is cleared (it opens on the whole list next time), and the
+     * document; the search and filters are cleared (it opens on the whole list next time), and the
      * preview's faces are drawn anew on the way back (the sprite clock let go of them).
      */
     leave: () => {
       for (const pick of [profilePick, devicePick, subagentShapePick, subagentColorPick]) pick.close();
       previewBotsSignature = "";
-      if (!botsSearch.value) return;
+      drawnBots = null;
+      if (!botsSearch.value && profileFilter.value === ALL && settledFilter.value === ALL) return;
       botsSearch.value = "";
+      profileFilter.set(ALL);
+      settledFilter.set(ALL);
       filterBots();
     },
   };

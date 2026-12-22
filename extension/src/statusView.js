@@ -416,7 +416,7 @@ const CHEVRON = `<svg ${SVG}><path d="m9 18 6-6-6-6"/></svg>`;
 /**
  * The view's DOM. update(model) brings it up to date and touches only what changed:
  * rows are kept by thread key, and a row's parts are written only when they differ.
- * deps: onOpen(key) (a row was picked), onCollapse(groupId, collapsed), avatar(el, row)
+ * deps: onOpen(key, button) (a row was picked), onCollapse(groupId, collapsed), avatar(el, row)
  * (draws a row's face: a bot's, or a status dot; it skips what is drawn already).
  */
 export function createStatusView(doc, { onOpen, onCollapse, avatar }) {
@@ -507,7 +507,7 @@ export function createStatusView(doc, { onOpen, onCollapse, avatar }) {
   });
   root.addEventListener("click", (event) => {
     const button = event.target.closest?.(".t3plus-status-row");
-    if (button && root.contains(button)) onOpen?.(button.getAttribute(T3PLUS.statusThreadAttr));
+    if (button && root.contains(button)) onOpen?.(button.getAttribute(T3PLUS.statusThreadAttr), button);
   });
 
   /**

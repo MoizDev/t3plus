@@ -134,3 +134,51 @@ test("a search hiding the bot picked leaves a Tab stop on one shown; the focused
   assert.equal(t.doc.activeElement, t.chip("e:3"), "the one in its place");
   assert.equal(t.doc.querySelector(".t3plus-bot-slot").hasAttribute("aria-live"), false);
 });
+
+test("filters, as chips: a profile (a bot out of any folder is in every one) and settled or not, with the search; gone with one profile; cleared on leaving", () => {
+  const t = setup();
+  const profiles = [{ id: "main", name: "Main" }, { id: "work", name: "Work" }];
+  const bot = (key, label, profile, settled) => ({ ...t.bot(key, label), profile, settled });
+  const bots = [bot("e:1", "Alpha", "main", false), bot("e:2", "Beta", "work", true), bot("e:3", "Gamma", "work", false), bot("e:4", "Pinned", null, false)];
+  const show = (list = profiles) => t.panel.update({ settings: structuredClone(DEFAULT_SETTINGS), image: null, imageUrl: "", message: "", bots, botMarker: "🤖", health: [], scope: { edit: { profile: "*", device: "*" }, name: "All profiles", live: { profile: "*", device: "*" }, profiles: list, devices: [], own: {}, elsewhere: {} } });
+  show();
+  const [profile, settled] = t.doc.querySelectorAll(".t3plus-bots-filter");
+  const pick = (row, value) => row.querySelector(`.t3plus-bots-chip[data-value="${value}"]`).click();
+  const picked = (row) => row.querySelector('.t3plus-bots-chip[aria-checked="true"]').dataset.value;
+  assert.deepEqual([...profile.querySelectorAll(".t3plus-bots-chip")].map((o) => o.textContent), ["All", "Main", "Work"]);
+  assert.deepEqual([...settled.querySelectorAll(".t3plus-bots-chip")].map((o) => o.textContent), ["All", "Not settled", "Settled"]);
+  assert.equal(picked(profile), "*", "all picked at first");
+  assert.deepEqual(names(t), ["Alpha", "Beta", "Gamma", "Pinned"], "all of them at first");
+  pick(profile, "work");
+  assert.deepEqual(names(t), ["Beta", "Gamma", "Pinned"], "Work's, and the one in every profile");
+  pick(settled, "active");
+  assert.deepEqual(names(t), ["Gamma", "Pinned"]);
+  pick(settled, "settled");
+  assert.deepEqual(names(t), ["Beta"]);
+  const search = t.doc.querySelector(".t3plus-bots-search");
+  search.value = "zzz";
+  search.dispatchEvent(new t.dom.window.Event("input", { bubbles: true }));
+  assert.deepEqual(names(t), []);
+  assert.equal(t.doc.querySelector(".t3plus-bots-none").hidden, false, "says none match");
+  search.value = "";
+  search.dispatchEvent(new t.dom.window.Event("input", { bubbles: true }));
+
+  // Settled since (the feed): the list follows, with the filters kept.
+  bots[2] = bot("e:3", "Gamma", "work", true);
+  show();
+  assert.deepEqual(names(t), ["Beta", "Gamma"]);
+  assert.equal(picked(profile), "work", "the profile picked stays picked");
+
+  // One profile (or profiles off): no profile filter, and it filters nothing.
+  show([]);
+  assert.equal(profile.hidden, true);
+  pick(settled, "*");
+  assert.deepEqual(names(t), ["Alpha", "Beta", "Gamma", "Pinned"]);
+
+  show();
+  pick(profile, "main");
+  pick(settled, "active");
+  t.panel.leave();
+  assert.deepEqual([picked(profile), picked(settled)], ["*", "*"], "cleared on leaving Settings");
+  assert.deepEqual(names(t), ["Alpha", "Beta", "Gamma", "Pinned"]);
+});

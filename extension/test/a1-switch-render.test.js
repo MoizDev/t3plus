@@ -6,7 +6,7 @@ import { assignBotShapes, botArt, defaultBotShape, setBotArtEncoder, setBotStyle
 import { applyAvatarVars, clearAvatarVars, decorateBotBreadcrumb, resolveBotPresentation } from "../src/bots.js";
 import { applyBubble } from "../src/bubbles.js";
 import { BOT_SHAPES, BOT_STYLES, T3PLUS } from "../src/config.js";
-import { createDitherCanvas } from "../src/ditherChart.js";
+import { createDitherCanvas, ditherCells } from "../src/ditherChart.js";
 import { GLOW_SHAPE, bayerThreshold, ditherLevel, glowPixelArt, glowSpriteSpan, glowTones, grainThreshold } from "../src/ditherMath.js";
 import { normalizeSettings } from "../src/settings.js";
 import { createDom, virtualClock } from "./helpers.js";
@@ -184,6 +184,38 @@ test("a chart's check-time paint reads no layout or style, and repaints only for
   t.doc.documentElement.classList.add("dark");
   chart.paint({ cell: 3 });
   assert.ok(t.counts.fills > again, "so does a theme change");
+});
+
+test("batched chart rectangles preserve gaps, overlapping colors and dashed edges", () => {
+  const t = canvasPage();
+  const cols = 36, rows = 20;
+  const series = [
+    { points: [[0, 0.2], [1, 0.5]], color: "red", fillAlpha: 0.4 },
+    { points: [[0, 0.6], [1, 0.1]], color: "blue", dashed: true, lineAlpha: 0.9 },
+  ];
+  const { fill, edge } = ditherCells({ cols, rows, series });
+  const chart = createDitherCanvas(t.doc, series, { cell: 2 });
+  t.doc.body.append(chart.canvas);
+  Object.defineProperties(chart.canvas, { clientWidth: { value: cols * 2 }, clientHeight: { value: rows * 2 } });
+  const pixels = Array(fill.length).fill(null);
+  let rects = 0;
+  chart.canvas.getContext = () => ({
+    globalAlpha: 1, clearRect() {},
+    fillRect(x, y, w, h) {
+      rects += 1;
+      assert.equal(h, 2);
+      assert.ok(x + w <= cols * 2);
+      const start = (y / 2) * cols + x / 2;
+      pixels.fill([this.fillStyle, this.globalAlpha], start, start + w / 2);
+    },
+  });
+  t.win.getComputedStyle = (el) => el.style;
+  chart.paint();
+  assert.deepEqual(pixels, Array.from(edge, (line, i) => {
+    const s = series[line >= 0 ? line : fill[i]];
+    return s ? [s.color, line >= 0 ? s.lineAlpha ?? 1 : s.fillAlpha ?? 0.7] : null;
+  }));
+  assert.ok(rects < pixels.filter(Boolean).length);
 });
 
 /** The glow as first written (Math.hypot per pixel), to hold the faster one to the same pixels. */

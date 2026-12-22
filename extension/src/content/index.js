@@ -52,29 +52,55 @@ const feedDeps = () => {
 setBotArtEncoder((pixels, width, height, fills) => {
   if (!fills.every((hex) => hex === "transparent" || /^#[0-9a-f]{6}$/i.test(hex))) return null;
   // [r, g, b, a]; "transparent" lets a sprite have clear pixels (the status badge's corners).
-  const palette = fills.map((hex) => (hex === "transparent" ? [0, 0, 0, 0] : [...[1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)), 255]));
+  const colors = new Uint8Array(fills.length * 4);
+  fills.forEach((hex, i) => {
+    if (hex !== "transparent") colors.set([...[1, 3, 5].map((n) => Number.parseInt(hex.slice(n, n + 2), 16)), 255], i * 4);
+  });
+  // Copy whole RGBA pixels. Both views use the same native byte order.
+  const palette = new Uint32Array(colors.buffer);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext("2d");
+  // Settings reads back dozens of small swatches at once. Keep these
+  // pixels in CPU memory so each PNG doesn't wait on a GPU round trip.
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
   const image = ctx.createImageData(width, height);
-  for (let i = 0; i < pixels.length; i += 1) {
-    image.data.set(palette[pixels[i]], i * 4);
-  }
+  const rgba = new Uint32Array(image.data.buffer, image.data.byteOffset, pixels.length);
+  for (let i = 0; i < pixels.length; i += 1) rgba[i] = palette[pixels[i]];
   ctx.putImageData(image, 0, 0);
   return canvas.toDataURL("image/png");
 });
 // Blob sheets drawn once into a picture, not laid out and painted as SVG on every frame
 // step (blobAvatars.js).
-setBlobRasterizer((width, height, draw) => {
+// Keep at most one large canvas in flight. Compressing a whole sidebar of
+// sheets synchronously held up the first paint and every uncached status.
+let encoding = Promise.resolve();
+function drawBlob(width, height, draw) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: width === height });
   if (!ctx || typeof ctx.roundRect !== "function") return null;
   draw(ctx);
-  return canvas.toDataURL("image/png");
+  if (width === height || !canvas.toBlob) return canvas.toDataURL("image/png");
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) return resolve(null);
+      try {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result);
+        reader.readAsDataURL(blob);
+      } catch (error) {
+        reject(error);
+      }
+    }, "image/png");
+  });
+}
+setBlobRasterizer((width, height, draw) => {
+  if (width === height) return drawBlob(width, height, draw);
+  encoding = encoding.then(() => drawBlob(width, height, draw)).catch(() => null);
+  return encoding;
 });
 
 // Desktop loader: a newer copy stops the one before it instead of reloading the window.

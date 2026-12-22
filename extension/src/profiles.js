@@ -1,4 +1,5 @@
 import { SIDEBAR_ROW_PREFIX, STORAGE_KEYS, T3PLUS, T3_ATTRS, T3_SELECTORS } from "./config.js";
+import { createNavigation } from "./navigation.js";
 import { themeStamp } from "./color.js";
 import { LOOK, setLook } from "./composer.js";
 import { findSidebarInner, readRowTitle, threadKeyFromPath } from "./sidebar.js";
@@ -9,8 +10,8 @@ import { PROFILE_ICONS, profileIconSvg } from "./profileIcons.js";
 // Profiles, like Dia's (or Arc's spaces): each one shows a set of the sidebar's
 // project folders. A row of small dots at the bottom of the sidebar says which
 // one is open: click a dot, or swipe sideways with two fingers on the sidebar,
-// to switch. The list slides away and the next profile's slides in beside it; a
-// swipe moves both with the fingers. Drag a project folder's header and the dots open into named
+// to switch. A swipe previews the next list under the fingers. A click or key
+// switches directly. Drag a project folder's header and the dots open into named
 // chips: drop it on one to move the project there, or on "New" to start a new
 // profile with it. Right-click (or double-click) a dot to rename or delete it.
 // Everything is local to t3+: T3's projects and folders are only hidden or shown.
@@ -183,7 +184,7 @@ function ageMinutes(text) {
 
 /**
  * deps: win, doc, area + changedEvent (storage), isEnabled(), isDemo(),
- *   onShown(id)   the profile on screen changed (one sliding in counts): the app draws its settings,
+ *   onShown(id)   the profile on screen changed: the app draws its settings,
  *   onChange()    profiles loaded or changed (Settings follows),
  *   onDelete(id)  a profile was deleted here (its settings go with it),
  *   scoped?       { get(profileId, path), set(profileId, path, value | null) }: a profile's own
@@ -271,7 +272,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
       return;
     }
     if (json === JSON.stringify(state)) return;
-    // Mid-switch, the thread just noted for the profile being left is not saved yet: kept.
+    // During a preview, keep any recent thread notes not yet written by persistSoon().
     state = slide ? normalizeProfiles({ ...next, last: { ...(next.last ?? {}), ...(state.last ?? {}) } }) : next;
     sync();
     onChange?.();
@@ -300,8 +301,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
 
   function renderDots() {
     const signature = JSON.stringify([state.list, dragging ? 1 : 0, isDemo()]);
-    // While a switch slides in, its dot is the open one already.
-    const shown = slide?.committed ? slide.id : state.active;
+    const shown = state.active;
     flashName(shown);
     if (signature === dotsSignature) {
       // Only the open profile changed: the dots stay (a rebuild dropped keyboard focus).
@@ -381,7 +381,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     tintSky(p.sky);
     setShown(p.id);
   }
-  // The profile on screen (one sliding in already): its settings are drawn.
+  // The profile on screen: its settings are drawn.
   let shown = null;
   function setShown(id) {
     if (id === shown) return;
@@ -473,41 +473,42 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
   }
 
   /**
-   * Opens profile `id`. With `open` (a switch you made: a dot, the keys, a swipe), the
-   * thread last open in that profile opens too, else its most recent thread; one
-   * that switched because you opened a thread (follow) leaves that thread open.
+   * Switch the live rows in the input event. Give the browser a chance to paint
+   * them before T3 mounts the next timeline, which can take several frames.
+   * A link already opened the right thread (open: false). Only a swipe has a
+   * preview to remove and a direction to remember for the rest of the gesture.
    */
-  function switchTo(id, direction = 0, { open = true } = {}) {
-    useUp(gesture); // the rest of a swipe in progress moves nothing
-    // A switch still sliding lands first. Its thread is not opened when another switch
-    // takes its place (T3 would draw a thread nobody sees); the new one opens its own.
-    const pending = slide?.committed && slide.navPending ? slide.id : null;
-    if (pending && pending === id) {
-      landNow(); // its own thread, with its fade
+  function switchTo(id, { open = true, add = null, swipeDirection = 0 } = {}) {
+    useUp(gesture, swipeDirection);
+    if (id === state.active || (!add && !state.list.some((p) => p.id === id))) {
+      landNow(); // e.g. a profile removed elsewhere during a swipe
       return;
     }
-    if (slide) landNow({ navigate: false });
-    if (id === state.active || !state.list.some((p) => p.id === id)) {
-      if (pending) openThreadOf(pending);
-      return;
-    }
-    const from = state.list.findIndex((p) => p.id === state.active);
-    const to = state.list.findIndex((p) => p.id === id);
-    // One landed before its thread opened: the open thread is not its own to remember.
-    const apply = leave(id, { note: !pending });
-    slideTo(id, direction || Math.sign(to - from), { open, apply });
-  }
-  /** Notes the thread to come back to in the profile being left; returns the switch itself. */
-  function leave(id, { note = true } = {}) {
-    if (!note) return () => save({ ...state, active: id });
-    const leaving = state.active;
-    // The thread open now is the one to come back to in the profile being left
-    // (a pinned or settled thread too: they show in every profile).
+    finishLanding?.();
+    const { el, view } = slide ?? slideSurface();
+    const scroller = slide ? slide.scroller : el?.closest(T3_SELECTORS.sidebarScroller);
+    const at = slide ? slide.scrollTop : scroller?.scrollTop;
+    const landing = swipeDirection && slide?.painted && Math.abs(slide.x + slide.dir * slide.distance) > 2
+      ? prepareLanding(slide) : null;
+    if (slide) clearSlide(slide);
+    if (scroller) scrollTops.set(state.active, at);
+    openLater = open && !onThreadPage() ? id : null;
+
+    // A pinned or settled thread belongs to the profile we are leaving too, unless
+    // T3 is still on the way to that profile's thread from the one before it.
     const current = currentThread();
-    const last = { ...(state.last ?? {}) };
-    if (current && (threadProfile(current) ?? leaving) === leaving) last[leaving] = current;
-    state = { ...state, last };
-    return () => save({ ...state, active: id });
+    const pending = navigation.pending?.thread ?? pendingThread();
+    navigation.cancel();
+    if (current && current !== getOwn(state.last, state.active) && (!pending || pending === current) && (threadProfile(current) ?? state.active) === state.active) {
+      state = { ...state, last: { ...state.last, [state.active]: current } };
+    }
+    const target = open && threadFor(id);
+    if (target) openAfterPaint(id, target);
+    save({ ...state, active: id, list: add ? [...state.list, add] : state.list });
+    if (!bar.isConnected) flashName(id);
+    view?.show(); // redraw Status now, before restoring its scroll position
+    placeList(scroller, id, open, at);
+    landing?.();
   }
 
   // ---------- The profile's own thread ----------
@@ -527,6 +528,10 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
   // while T3 is still opening the previous one compares against it, and the late
   // arrival of that previous one is not taken for a thread opened from elsewhere.
   let opening = null; // { thread, at }
+  const navigation = createNavigation(win, doc);
+  function openAfterPaint(id, thread, row = null) {
+    navigation.request({ thread, row, profile: id, valid: () => running && isEnabled() && state.active === id, open: () => navigate(thread) });
+  }
   // A switch made where no thread shows (Settings, a draft): coming back to the chat (T3
   // reopens the thread it had) opens the profile's own thread, instead of switching back.
   let openLater = null;
@@ -583,12 +588,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     }
     return best?.thread ?? null;
   }
-  /** Whether `thread` is still to be opened: on a thread page, and neither open nor being opened. */
-  function toOpen(thread) {
-    if (!thread || !onThreadPage()) return false;
-    const pending = opening && Date.now() - opening.at < 1500 ? opening.thread : null;
-    return thread !== (pending ?? currentThread());
-  }
+  const pendingThread = () => (opening && Date.now() - opening.at < 1500 ? opening.thread : null);
   /** The thread profile `id` should show, when it is not the one open already (else null). */
   function threadFor(id) {
     // Nothing opens off a thread page, nor is anything judged there: back in the chat it is
@@ -618,24 +618,21 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
       }
     }
     target ??= recentThreadOf(id);
-    return toOpen(target) ? target : null;
+    return target !== (pendingThread() ?? currentThread()) ? target : null;
   }
-  /** Opens the thread profile `id` should show, if it is not open already; `fade` is the
-   *  chat's fade-out started with the slide (shown again if there is nothing to open).
-   *  `target`: that thread as found when the switch started (checked again, not looked up). */
-  function openThreadOf(id, fade = null, target = threadFor(id)) {
-    if (toOpen(target)) navigate(target, fade);
-    else fade?.show();
+  function openThreadOf(id) {
+    const target = threadFor(id);
+    if (target) navigate(target);
   }
-  function navigate(thread, fade = null) {
+  function navigate(thread) {
+    navigation.cancel();
     // A draft (newer builds number them with the threads) is no thread the address shows:
     // nothing to wait for. Its address is /draft/<id>, as the one built below.
     const draft = thread.startsWith(DRAFT_PREFIX);
     if (!draft) opening = { thread, at: Date.now() };
-    fade?.arm();
     const row = draft ? draftRowOf(sidebarInner(), thread) : rowOf(sidebarInner(), thread);
-    // The profile's rows are inert until the switch lands (and T3's list while the Status
-    // view covers it): still T3's own navigation, inert lifted for the click.
+    // A row in another profile (or under the Status view) is still inert here.
+    // Lift our own inert attributes just for T3's click.
     const lifted = row ? ownInert(row) : null;
     if (lifted) {
       for (const el of lifted) el.removeAttribute("inert");
@@ -664,96 +661,26 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     }
     return lifted;
   }
-  // The thread swaps smoothly too: the chat fades out with the slide, T3 draws the
-  // profile's thread while it is hidden (asked for once the fade runs on the
-  // compositor, so a frame of it at full strength never shows), and it fades in once
-  // drawn. Opacity only: a move would throw off where t3+ measures the composer to be.
-  let threadFade = null;
-  function fadeOut() {
-    // The main conversation's message list: the composer stays (a faded parent would
-    // stop its glass blurring the glow behind it).
-    const canvas = doc.querySelector(`${T3_SELECTORS.conversationArea} ${T3_SELECTORS.messageList}`) ?? doc.querySelector(T3_SELECTORS.messageList);
-    if (!canvas?.animate || reducedMotion() || !win.requestAnimationFrame) return null;
-    // Taking over one still fading: from where it is, as that fade has it. (Its computed
-    // opacity, read here right after the switch's own writes, was a forced style recalc.)
-    const from = threadFade?.level() ?? 1;
-    threadFade?.cancel();
-    const out = canvas.animate([{ opacity: from }, { opacity: 0 }], { duration: Math.round(90 * from), easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" });
-    let frame = 0;
-    let seen = null;
-    let inn = null;
-    let at = 0; // where it comes back in from
-    const fade = {
-      out,
-      armed: false,
-      /** The chat's opacity now: on its way out, or back in. */
-      level: () => (inn ? at + (1 - at) * eased(inn) : from * (1 - eased(out))),
-      /** T3 is asked for the thread now: shown again a frame after it has drawn it (or after a second). */
-      arm() {
-        if (threadFade !== fade || fade.armed) return;
-        fade.armed = true;
-        const before = win.location.href;
-        const started = win.performance.now();
-        // Drawn: the old thread's rows have gone (more of its output streaming in is not
-        // the new thread), or, from an empty list, rows came after the address changed.
-        const rowSel = T3_SELECTORS.timelineRow;
-        const old = [...canvas.querySelectorAll(rowSel)];
-        let drawn = false;
-        seen = new win.MutationObserver(() => {
-          if (win.location.href === before) return;
-          drawn = old.length ? old.every((row) => !row.isConnected) : canvas.querySelector(rowSel) !== null;
-        });
-        seen.observe(canvas, { childList: true, subtree: true });
-        const wait = () => {
-          if (threadFade !== fade) return;
-          if (!drawn && win.performance.now() - started < 1000) frame = win.requestAnimationFrame(wait);
-          else fade.show();
-        };
-        frame = win.requestAnimationFrame(wait);
-      },
-      /** Back in (the thread is drawn, or there was none to open). */
-      show() {
-        if (threadFade !== fade || inn) return;
-        seen?.disconnect();
-        win.cancelAnimationFrame(frame);
-        frame = win.requestAnimationFrame(() => {
-          if (threadFade !== fade) return;
-          at = fade.level();
-          inn = canvas.animate([{ opacity: at }, { opacity: 1 }], { duration: 200, easing: "cubic-bezier(0, 0, 0.2, 1)" });
-          out.cancel();
-          inn.onfinish = () => {
-            if (threadFade === fade) threadFade = null;
-          };
-        });
-      },
-      cancel() {
-        win.cancelAnimationFrame(frame);
-        seen?.disconnect();
-        out.cancel();
-        inn?.cancel();
-        if (threadFade === fade) threadFade = null;
-      },
-    };
-    threadFade = fade;
-    return fade;
-  }
   // A thread opened from anywhere (⌘K, a link, search, the sidebar): remembered for
   // its profile, and when it belongs to another profile, that profile opens.
   let routeSeen = null;
   let routeSettled = false;
   function followRoute() {
+    // The old address is still on screen for the sidebar's first frame.
+    // It must not pull the user back if its row was only just mounted.
+    if (navigation.pending?.from === win.location.href) return;
     const thread = currentThread();
     if (thread !== routeSeen) {
       routeSeen = thread;
       routeSettled = false;
     }
-    if (!thread || routeSettled || slide || landing) return;
+    if (!thread || routeSettled || slide) return;
     const owner = threadProfile(thread);
     if (owner === null) return; // pinned, settled, not rendered yet: decided when known
     routeSettled = true;
     // One this window opened for a switch: not a thread opened from elsewhere. Only the
     // newest such request counts as current; an older one landing late is overtaken.
-    const own = opening && Date.now() - opening.at < 1500;
+    const own = pendingThread();
     // T3's next thread after send and go to the next thread, in another profile: the open
     // profile's next one opens instead (nothing is noted for the other profile). Where T3's
     // router holds that move back first (holdSend), a move it let through is no such one.
@@ -767,7 +694,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
         return;
       }
     }
-    if (own && opening.thread !== thread) return;
+    if (own && own !== thread) return;
     if (own) opening = null;
     if (getOwn(state.last, owner) !== thread) {
       state = { ...state, last: { ...(state.last ?? {}), [owner]: thread } };
@@ -775,7 +702,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     }
     // One this window opened for a switch that a later switch overtook (it opened no
     // thread of its own, or not yet): no switching back to it.
-    if (owner !== state.active && !own) switchTo(owner, 0, { open: false });
+    if (owner !== state.active && !own) switchTo(owner, { open: false });
   }
   // The open thread is written down a moment later, not on every navigation.
   let persistTimer = null;
@@ -789,22 +716,9 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     }, 400);
   }
 
-  function step(delta) {
-    const i = state.list.findIndex((p) => p.id === state.active);
-    const next = state.list[i + delta];
-    if (next) switchTo(next.id, delta);
-  }
-
-  // ---------- The slide ----------
-  // Like Dia: the open profile's list slides away sideways and the next profile's
-  // slides in beside it, both moving with the fingers on a swipe. The next one is a
-  // copy of T3's list laid out as the switch will leave it (the other profiles'
-  // folders are rendered, only hidden); when it is in place, the real list takes
-  // over in one frame. Transform only, so the compositor runs it: it keeps moving
-  // while T3 draws the profile's thread, which is asked for once it has started.
-  // Where the app shows a view of its own in the list's place (the Status view), that
-  // view slides the same way: the app makes its copy (setSlideView).
-  const SLIDE_MS = 240;
+  // ---------- Swipe preview ----------
+  // The next profile's rows move with the fingers. As soon as a swipe commits,
+  // the live, clickable list takes over. Only a cancelled swipe animates back.
   const SLIDE_GAP = 12;
   const SLIDE_EASE = "cubic-bezier(0.25, 1, 0.5, 1)";
   const SLIDING_ATTR = "data-t3plus-profile-sliding";
@@ -815,7 +729,6 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
   const DROPPED = new Set(COPY_DROP);
   const HAS_DROPPED = COPY_DROP.map((name) => `[${name}]`).join(", ");
   let slide = null;
-  let landing = false; // inside land(): a route followed now waits for the next check
   // Each profile's place in the list (this window only): back to where you were.
   const scrollTops = new Map();
   const reducedMotion = () => Boolean(win.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
@@ -826,25 +739,26 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     const own = slideView?.element() ?? null;
     return own ? { el: own, view: slideView } : { el: folderList(), view: null };
   }
-  // Only what is on screen slides: a hidden one switches at once.
-  const canSlide = () => {
-    const { el } = slideSurface();
-    return Boolean(el?.animate) && !reducedMotion() && (typeof el.checkVisibility !== "function" || el.checkVisibility());
-  };
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-  // Past the first or last profile the list gives a little and springs back.
-  const rubber = (x, d) => Math.sign(x) * (1 - 1 / ((Math.abs(x) * 0.55) / d + 1)) * d * 0.35;
-  const unrubber = (x, d) => {
-    const k = 1 / Math.max(0.05, 1 - Math.abs(x) / (d * 0.35)) - 1;
-    return (Math.sign(x) * k * d) / 0.55;
+  // Past the first or last profile there is nothing to go to: like Dia, the list only
+  // nudges, a few px against stiff resistance and never more than RUBBER_MAX_PX, and
+  // settles back. (Up to a third of its width, and then half, was a long pull to nowhere.)
+  const RUBBER_GIVE = 0.4;
+  const RUBBER_MAX_PX = 24;
+  // ...and settles back unhurried: timed by its few px it took the shortest slide, 120 ms.
+  const RUBBER_BACK_MS = 340;
+  const rubber = (x) => Math.sign(x) * (1 - 1 / ((Math.abs(x) * RUBBER_GIVE) / RUBBER_MAX_PX + 1)) * RUBBER_MAX_PX;
+  const unrubber = (x) => {
+    const k = 1 / Math.max(0.05, 1 - Math.abs(x) / RUBBER_MAX_PX) - 1;
+    return (Math.sign(x) * k * RUBBER_MAX_PX) / RUBBER_GIVE;
   };
 
   /** Starts a slide toward profile `id` (null: none that way, the list only gives). */
   function beginSlide(id, dir) {
-    for (let i = 0; slide && i < 3; i += 1) landNow(); // never two at once
+    finishLanding?.();
     const { el, view } = slideSurface();
     const group = el?.parentElement;
-    if (!el?.animate || !group || !dir) return null;
+    if (!el?.animate || !group || reducedMotion() || el.checkVisibility?.() === false) return null;
     // Everything measured before anything is written: each read after a write was a
     // forced style recalc (and layout) of its own.
     const box = el.getBoundingClientRect();
@@ -855,15 +769,14 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     const s = {
       // `el`: what slides out (T3's list, or the app's `view` in its place).
       id: null, dir, el, view, group, scroller, ghost: null, anims: [], timer: null,
-      phase: "drag", committed: false, navPending: false, open: false, apply: null, target: null, fade: null,
+      phase: "drag",
       pairs: [], copies: new Map(), watch: null, changed: new Set(), redraw: null,
       left: box.left - outer.left - group.clientLeft, top: box.top - outer.top - group.clientTop,
       width: box.width, height: el.offsetHeight, distance: Math.round(box.width) + SLIDE_GAP,
-      // Where the list is scrolled to (the slide reads it no more after this).
+      // Read before any preview writes. Only later wheel events need to read it again.
       scrollTop: scroller?.scrollTop ?? 0,
-      x: 0, y: 0, raw: 0, v: 0, from: 0, to: 0, moves: [], position: null,
+      x: 0, y: 0, raw: 0, v: 0, moves: [], position: null,
     };
-    scrollTops.set(state.active, s.scrollTop);
     group.setAttribute(SLIDING_ATTR, "");
     if (!placed) {
       s.position = group.style.position;
@@ -878,6 +791,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
       s.watch?.observe(el, { subtree: true, childList: true, attributes: true, characterData: true });
     }
     slide = s;
+    s.frame = win.requestAnimationFrame?.(() => { s.painted = true; });
     setTarget(s, id, dir);
     return s;
   }
@@ -894,8 +808,6 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     s.id = id;
     s.dir = dir;
     if (!id) return;
-    // Shown at the place it was left at (the top, the first time).
-    s.y = s.scrollTop - (scrollTops.get(id) ?? 0);
     // Back and forth across the start of a swipe: the copy made the first time, with
     // what changed in its rows while another was shown.
     const kept = s.copies.get(id);
@@ -906,7 +818,6 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
       s.redraw = kept.redraw;
       s.group.append(s.ghost);
       refreshCopy(s);
-      placeSlide(s);
       return;
     }
     const ghost = s.view ? viewCopy(s, id) : listCopy(s, id);
@@ -922,7 +833,6 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     });
     s.group.append(ghost);
     s.ghost = ghost;
-    placeSlide(s);
   }
   /** T3's list as profile `id` shows it: its rows, each paired with its copy (refreshCopy). */
   function listCopy(s, id) {
@@ -932,7 +842,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     for (const item of s.el.children) {
       if (shownIn(item, id)) {
         const copy = copyItem(item, true);
-        s.pairs.push([item, copy]);
+        s.pairs?.push([item, copy]); // only the incoming preview follows live updates
         ghost.append(copy);
       } else {
         const stub = item.cloneNode(false);
@@ -1019,65 +929,63 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     s.el.style.transform = shift(s.x);
     if (s.ghost) s.ghost.style.transform = shift(s.x + s.dir * s.distance, s.y);
   }
-  /** Runs a switch to `id` as a slide (or at once, with nothing to slide). */
-  function slideTo(id, dir, { open = false, apply }) {
-    openLater = open && !onThreadPage() ? id : null;
-    const s = canSlide() ? beginSlide(id, dir) : null;
-    if (!s) {
-      const scroller = folderList()?.closest(T3_SELECTORS.sidebarScroller) ?? null;
-      const at = scroller?.scrollTop ?? null;
-      if (scroller) scrollTops.set(state.active, at);
-      // Asked for first: T3 draws the thread while the sidebar changes.
-      if (open) openThreadOf(id);
-      apply();
-      placeList(scroller, id, open, at);
-      flashName(id);
-      return;
-    }
-    s.apply = apply;
-    s.open = open;
-    settle(s, true, SLIDE_MS);
-  }
-  /** Lets go: on to the next profile (commit) or back to where it was. */
-  function settle(s, commit, duration) {
-    s.phase = "settle";
-    s.committed = commit && Boolean(s.id);
-    const to = s.committed ? -s.dir * s.distance : 0;
-    // As fast as the fingers were going, within reason.
-    const ms = duration ?? Math.round(clamp(Math.abs(to - s.x) / Math.max(Math.abs(s.v), 0.9), 120, 260));
-    // Its dot, its name and sky, and its settings drawn (renderDots shows the one sliding in).
-    if (s.committed) renderDots();
-    for (const a of s.anims) a.cancel();
-    // Where the list goes from and to: resume() works out where it is in between.
-    s.from = s.x;
-    s.to = to;
-    const run = (el, from, end, y) =>
-      el.animate([{ transform: shift(from, y) }, { transform: shift(end, y) }], { duration: ms, easing: SLIDE_EASE, fill: "forwards" });
-    s.anims = [run(s.el, s.x, to, 0)];
-    if (s.ghost) s.anims.push(run(s.ghost, s.x + s.dir * s.distance, to + s.dir * s.distance, s.y));
-    s.anims[0].onfinish = () => land(s);
-    // The finish event needs the page to be painting; the switch must happen regardless.
-    s.timer = win.setTimeout(() => land(s), ms + 150);
-    if (s.committed && s.open) {
-      s.navPending = true;
-      // The thread to open, found once (each look scans the whole list). The chat fades
-      // out with the slide when there is one.
-      s.target = threadFor(s.id);
-      s.fade = s.target ? fadeOut() : null;
-      // Once the slide (and the fade) run on the compositor, T3 may take the main thread
-      // to draw the thread.
-      const go = () => {
-        if (!s.navPending) return;
-        s.navPending = false;
-        openThreadOf(s.id, s.fade, s.target);
+  // A release partway across used to jump the remaining distance in one
+  // frame. Move the real, already clickable list from the preview's position.
+  // Only the outgoing rows need a temporary, inert copy during the handoff.
+  let finishLanding = null;
+  function prepareLanding(s) {
+    const { el, group, dir, distance, x, y } = s;
+    const offset = x + dir * distance;
+    const outgoing = s.view ? el.cloneNode(true) : listCopy({ el }, state.active);
+    if (s.view) unfindInside(outgoing);
+    unfind(outgoing);
+    outgoing.setAttribute(T3PLUS.ownedAttr, "");
+    outgoing.setAttribute("data-t3plus-profile-next", "");
+    outgoing.setAttribute("aria-hidden", "true");
+    outgoing.setAttribute("inert", "");
+    outgoing.style.cssText = s.ghost.style.cssText;
+    outgoing.style.transform = shift(x, -y);
+    return () => {
+      if (!el.isConnected || el.parentElement !== group) return;
+      group.setAttribute(SLIDING_ATTR, "");
+      if (s.position !== null) group.style.position = "relative";
+      group.append(outgoing);
+      const duration = Math.round(clamp(Math.abs(offset) / Math.max(1.4, Math.abs(s.v)), 55, 115));
+      const options = { duration, easing: SLIDE_EASE, fill: "both" };
+      const enter = el.animate([{ transform: shift(offset) }, { transform: shift(0) }], options);
+      const leave = outgoing.animate([{ transform: shift(x, -y) }, { transform: shift(-dir * distance, -y) }], options);
+      const done = () => {
+        if (finishLanding !== done) return;
+        finishLanding = null;
+        win.clearTimeout(timer);
+        enter.cancel();
+        leave.cancel();
+        outgoing.remove();
+        group.removeAttribute(SLIDING_ATTR);
+        if (s.position !== null) group.style.position = s.position;
       };
-      Promise.all([...s.anims, ...(s.fade ? [s.fade.out] : [])].map((a) => a.ready)).then(() => win.requestAnimationFrame(() => win.setTimeout(go, 0)), go);
-    }
+      finishLanding = done;
+      enter.onfinish = done;
+      const timer = win.setTimeout(done, duration + 100);
+    };
   }
-  /** The slide is over: the real list (or the app's view) takes the copy's place, in the same frame. */
-  function land(s) {
-    if (slide !== s) return;
+  /** A cancelled swipe or a nudge at the edge. No navigation is pending. */
+  function springBack(s) {
+    s.phase = "settle";
+    const ms = s.id ? Math.round(clamp(Math.abs(s.x) / Math.max(Math.abs(s.v), 0.9), 120, 260)) : RUBBER_BACK_MS;
+    const run = (el, offset, y) =>
+      el.animate([{ transform: shift(s.x + offset, y) }, { transform: shift(offset, y) }], { duration: ms, easing: SLIDE_EASE, fill: "forwards" });
+    s.anims = [run(s.el, 0, 0)];
+    if (s.ghost) s.anims.push(run(s.ghost, s.dir * s.distance, s.y));
+    const finish = () => {
+      if (slide === s && s.phase === "settle") landNow();
+    };
+    s.anims[0].onfinish = finish;
+    s.timer = win.setTimeout(finish, ms + 150); // background windows may miss the finish event
+  }
+  function clearSlide(s) {
     slide = null;
+    if (s.frame != null) win.cancelAnimationFrame?.(s.frame);
     s.watch?.disconnect();
     win.clearTimeout(s.timer);
     for (const a of s.anims) a.cancel();
@@ -1086,30 +994,14 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     s.ghost?.remove();
     s.group.removeAttribute(SLIDING_ATTR);
     if (s.position !== null) s.group.style.position = s.position;
-    if (!s.committed) {
-      renderDots();
-      s.view?.release();
-      return;
-    }
-    landing = true;
-    try {
-      s.apply?.();
-    } finally {
-      landing = false;
-    }
-    // The app's view shows the profile that slid in, in the frame its copy goes.
-    s.view?.release();
-    placeList(s.scroller, s.id, s.open, s.scrollTop);
-    // Not asked for yet (a window in the background paints no frames): now.
-    if (s.navPending) {
-      s.navPending = false;
-      openThreadOf(s.id, s.fade, s.target);
-    }
-    // A route that wanted following while it slid (a thread of another profile opened):
-    // once whatever landed it (a click, a key, a swipe) has started its own switch.
-    win.setTimeout(() => {
-      if (running && !slide) followRoute();
-    }, 0);
+  }
+  /** Discard a preview, including one springing back. */
+  function landNow() {
+    finishLanding?.();
+    if (!slide) return;
+    const s = slide;
+    clearSlide(s);
+    s.view?.show();
   }
   /** The list where it was left in profile `id` (`at`: where it is scrolled to now, kept
    *  without a write, which forced a layout even unchanged); switched because one of its
@@ -1123,27 +1015,15 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
   function resume(s) {
     // Where it is on screen, from how far the spring back has eased (its computed
     // transform, read mid-gesture right after a write, was a forced style recalc).
-    const x = s.from + (s.to - s.from) * eased(s.anims[0]);
+    const x = s.x * (1 - eased(s.anims[0]));
     for (const a of s.anims) a.cancel();
     s.anims = [];
     win.clearTimeout(s.timer);
     s.phase = "drag";
     s.x = x;
-    s.raw = s.id ? x : unrubber(x, s.distance);
+    s.raw = s.id ? x : unrubber(x);
     s.moves = [];
     s.v = 0;
-    placeSlide(s);
-  }
-  /** Ends a slide now: one let go goes where it was going, one still under the fingers goes back. */
-  function landNow({ navigate = true } = {}) {
-    const s = slide;
-    if (!s) return;
-    if (s.phase === "drag") s.committed = false;
-    if (!navigate && s.navPending) {
-      s.navPending = false;
-      s.fade?.show(); // its thread is not opened: the chat back (or the next switch's fade takes over)
-    }
-    land(s);
   }
 
   // ---------- Rename / delete (right-click or double-click a dot) ----------
@@ -1349,19 +1229,11 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     const dot = event.target.closest?.(".t3plus-profile-dot");
     if (!dot) return;
     if (dot.dataset.profile === "+new") {
-      // A new profile still sliding in: a second click (a double-click) makes no other.
-      if (slide?.committed && !state.list.some((p) => p.id === slide.id)) return;
-      useUp(gesture);
-      landNow();
+      if (event.detail > 1 || state.list.length >= MAX_PROFILES) return;
       const id = newProfileId();
       const profile = { id, name: nextName(state.list), color: nextColor(state.list) };
-      slideTo(id, 1, {
-        apply: () => {
-          save({ ...state, list: [...state.list, profile], active: id });
-          flashName();
-          openEditor(id);
-        },
-      });
+      switchTo(id, { open: false, add: profile });
+      openEditor(id);
       return;
     }
     // Pressed from the keyboard (Enter or Space on a focused dot: a click with no detail).
@@ -1522,6 +1394,9 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     guardUntil = win.performance.now() + 150;
     win.clearTimeout(guardTimer);
     guardTimer = win.setTimeout(endGuard, 170);
+    // The bridge can report the end without a final zero-delta wheel event.
+    // Let go now instead of waiting for the idle timer in that case.
+    if (gesture?.axis === "x" && !gesture.done && slide?.phase === "drag") lifted(slide);
   }
   function endGuard() {
     guardHeld = false;
@@ -1553,7 +1428,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     endGuard();
   }
 
-  let gesture = null; // { at, touched, ended, axis, sx, sy, raw, last, slows, done, sign, quiet, frame }
+  let gesture = null; // { at, touched, ended, axis, sx, sy, raw, last, slows, pulls, tx, ty, done, sign, quiet, frame }
   let swipeTimer = null;
   let touchAt = -Infinity;
   /** Fingers on the trackpad: a swipe that has switched is over, and the next one is new. */
@@ -1590,18 +1465,22 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
       || (g0.done && Math.abs(dy) > Math.abs(dx) * 1.2 && Math.abs(dy) >= 3);
     if (fresh) {
       if (g0) win.cancelAnimationFrame?.(g0.frame);
-      gesture = { at: t, touched: t - touchAt < TOUCH_LEAD_MS, ended: false, axis: null, sx: 0, sy: 0, raw: 0, last: 0, slows: 0, done: false, sign: 0, quiet: 0, frame: 0 };
+      gesture = { at: t, touched: t - touchAt < TOUCH_LEAD_MS, ended: false, axis: null, sx: 0, sy: 0, raw: 0, last: 0, slows: 0, pulls: [], tx: 0, ty: 0, done: false, sign: 0, quiet: 0, frame: 0 };
     }
     const g = gesture;
     g.at = t;
     if (g.axis === null) {
       // Sideways or up and down, decided over the first few pixels and kept to the end:
-      // scrolling the list never turns into a switch halfway.
+      // scrolling the list never turns into a switch halfway. Sideways only when clearly
+      // so (T3's test for its own swipe): a scroll that set off a little aslant was taken
+      // for a swipe, and held the list out for as long as it scrolled.
       g.sx += dx;
       g.sy += dy;
-      if (Math.abs(g.sx) + Math.abs(g.sy) < 4) return;
-      g.axis = Math.abs(g.sx) > Math.abs(g.sy) * 1.2 ? "x" : "y";
+      if (Math.abs(g.sx) + Math.abs(g.sy) < AXIS_PX) return;
+      g.axis = Math.abs(g.sx) > Math.abs(g.sy) && !aslant(Math.abs(g.sx), Math.abs(g.sy)) ? "x" : "y";
       if (g.axis === "y") return;
+      g.tx = Math.abs(g.sx);
+      g.ty = Math.abs(g.sy);
       guardSwipe();
       armSwipeEnd();
       if (g.done) countQuiet(g);
@@ -1615,7 +1494,57 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
       countQuiet(g);
       return;
     }
+    // A swipe that turns into scrolling up and down (T3 lets its own go the same way): the
+    // list goes back, and the rest of the gesture is left to scroll it.
+    g.tx += Math.abs(dx);
+    g.ty += Math.abs(dy);
+    if (aslant(g.tx, g.ty)) {
+      g.axis = "y";
+      win.clearTimeout(swipeTimer);
+      if (slide?.phase === "drag") springBack(slide);
+      return;
+    }
+    // Chromium's report that the fingers lifted (T3's own swipe ends on it too): the slide
+    // decides now, where the fingers left it and how fast they went, and the momentum that
+    // follows moves nothing. Waiting for the momentum to die out held the list still,
+    // half way, for a second or more.
+    if (dx === 0 && dy === 0) {
+      if (slide?.phase === "drag") lifted(slide);
+      return;
+    }
     drag(-dx, t);
+  }
+  // Movement this far decides a gesture's way (T3's own swipe: 8 px).
+  const AXIS_PX = 8;
+  /** Too much of it up and down for a sideways swipe (T3's: past 30 px, not twice as much sideways). */
+  const aslant = (x, y) => x + y >= 30 && x <= 2 * y;
+  /**
+   * Momentum, not fingers, over the last five pulls: each a steady 70-100% of the one before
+   * (T3's test for its own swipe); or none bigger than the one before, smaller at least
+   * twice and down by a quarter or more (whole pixels: 6, 5, 5, 4, 4 failed T3's test); or its
+   * tail, a px or two each. One small step among steady ones (9, 9, 9, 9, 3) is a finger's.
+   */
+  function momentum(pulls) {
+    if (pulls.length < 5 || pulls.some((p) => p <= 0)) return false;
+    const ratios = pulls.slice(1).map((p, i) => p / pulls[i]);
+    if (ratios.every((q) => q >= 0.7 && q < 1) && Math.max(...ratios) - Math.min(...ratios) < 0.1) return true;
+    if (pulls.every((p) => p <= 2)) return true;
+    return ratios.every((q) => q <= 1) && ratios.filter((q) => q < 1).length >= 2 && pulls[4] <= pulls[0] * 0.75;
+  }
+  /** Where a slide let go goes: on, a third of the way or flung toward the next profile; else back. */
+  function goesOn(s) {
+    const toward = -s.dir;
+    return Boolean(s.id) && (Math.abs(s.x) > s.distance * 0.3 || (s.v * toward > 0.5 && Math.abs(s.x) > 16));
+  }
+  /** The fingers lifted: on to the next profile, or back. */
+  function lifted(s) {
+    if (goesOn(s)) commitSwipe(s);
+    else letGo(s);
+  }
+  /** Let go past the first or last profile: back it springs, and the momentum left moves nothing. */
+  function letGo(s) {
+    useUp(gesture, -Math.sign(s.raw)); // the way the fingers went (as DOM deltaX)
+    springBack(s);
   }
   function armSwipeEnd() {
     win.clearTimeout(swipeTimer);
@@ -1626,25 +1555,19 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     const g = gesture;
     g.slows = Math.abs(delta) < Math.abs(g.last) ? g.slows + 1 : 0;
     g.last = -delta;
-    if (slide && slide.phase !== "drag") {
-      // Springing back: picked up where it is. A switch still landing: landed first,
-      // and its profile is the open one.
-      if (!slide.committed) resume(slide);
-      else landNow();
-    }
+    if (slide?.phase === "settle") resume(slide);
     const i = state.list.findIndex((p) => p.id === state.active);
     const neighbor = (dir) => state.list[i + dir]?.id ?? null;
-    let s = slide;
-    if (!s && canSlide()) s = beginSlide(neighbor(delta < 0 ? 1 : -1), delta < 0 ? 1 : -1);
+    const startDir = delta < 0 ? 1 : -1;
+    const s = slide ?? beginSlide(neighbor(startDir), startDir);
     if (!s) {
-      // Nothing to slide (reduced motion): one switch once the fingers have gone far enough.
+      // Reduced motion or a hidden list: switch once the fingers have gone far enough.
       g.raw += delta;
       if (Math.abs(g.raw) >= SWIPE_PX) {
-        const sign = g.raw < 0 ? 1 : -1; // the way the fingers went (as DOM deltaX)
-        step(sign);
-        // Used up after the switch, whose own useUp forgets that way: swiping straight back
-        // is then a new swipe, as after a slide.
-        useUp(g, sign);
+        const sign = g.raw < 0 ? 1 : -1;
+        const id = neighbor(sign);
+        if (id) switchTo(id, { swipeDirection: sign });
+        else useUp(g, sign);
       }
       return;
     }
@@ -1654,38 +1577,39 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     while (s.moves.length > 2 && t - s.moves[0][0] > 80) s.moves.shift();
     const [t0, raw0] = s.moves[0];
     s.v = t - t0 >= 8 ? (s.raw - raw0) / (t - t0) : 0;
+    // A diagonal swipe can scroll the list. Read once, before any copy writes.
+    if (s.moves.length > 1 && s.scroller) s.scrollTop = s.scroller.scrollTop;
     // Back past where it started: the profile on the other side comes in instead.
     const dir = s.raw < 0 ? 1 : s.raw > 0 ? -1 : s.dir;
     if (dir !== s.dir) setTarget(s, neighbor(dir), dir);
-    s.x = s.id ? clamp(s.raw, -s.distance, s.distance) : rubber(s.raw, s.distance);
-    // The list scrolled under the copy (a swipe that began a little diagonally): kept in line.
-    if (s.ghost && s.scroller) {
-      s.scrollTop = s.scroller.scrollTop;
-      s.y = s.scrollTop - (scrollTops.get(s.id) ?? 0);
-    }
+    s.x = s.id ? clamp(s.raw, -s.distance, s.distance) : rubber(s.raw);
+    if (s.ghost) s.y = s.scrollTop - (scrollTops.get(s.id) ?? 0);
     placeSlide(s);
+    if (!s.id) {
+      // Past the first or last profile: the momentum after the fingers lift (when Chromium's
+      // report of that is missed) only stretches it further, and it held the list out until
+      // the last of it, a second or more: it springs back as soon as the momentum shows.
+      g.pulls = [...g.pulls.slice(-4), Math.sign(s.raw) === Math.sign(delta) ? Math.abs(delta) : 0];
+      if (momentum(g.pulls)) letGo(s);
+      return;
+    }
     // All the way over, or let go with the list well on its way (the momentum slowing
     // down): no need to wait for the last of the momentum.
     // (A finger slowing down looks the same as momentum dying out: only well past half.)
     if (s.id && (Math.abs(s.x) >= s.distance || (g.slows >= 6 && Math.abs(s.x) > s.distance * 0.6))) commitSwipe(s);
   }
   function commitSwipe(s) {
-    useUp(gesture, -Math.sign(s.raw)); // the way the fingers went (as DOM deltaX)
-    s.apply = leave(s.id);
-    s.open = true;
-    settle(s, true);
+    switchTo(s.id, { swipeDirection: -Math.sign(s.raw) });
   }
   function endSwipe() {
     const s = slide;
     if (s && s.phase === "drag") {
-      // A third of the way, or a flick toward the next profile. A commit keeps the
-      // gesture (done): what it held back still moves nothing.
-      const toward = -s.dir;
-      if (s.id && (Math.abs(s.x) > s.distance * 0.3 || (s.v * toward > 0.5 && Math.abs(s.x) > 16))) {
+      // A commit keeps the gesture (done): what it held back still moves nothing.
+      if (goesOn(s)) {
         commitSwipe(s);
         return;
       }
-      settle(s, false);
+      springBack(s);
     }
     if (!gesture?.done) gesture = null; // a done one swallows the rest until a longer pause
   }
@@ -1838,9 +1762,21 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
   const threadRules = () => {
     const from = threadKeybindings?.() ?? null;
     const newer = newerRules();
-    if (rulesFor.from !== from || rulesFor.newer !== newer) rulesFor = { from, newer, rules: resolveRules(from, newer) };
+    if (rulesFor.from !== from || rulesFor.newer !== newer) {
+      const rules = resolveRules(from, newer);
+      // Ordinary typing never invokes a default thread command. Check the
+      // user's bindings once, including single letters and Shift + letter.
+      const plain = rules.some(({ command, shortcut: s }) =>
+        (isThreadCommand(command) || command === "composer.sendAndNextThread") && !s.metaKey && !s.ctrlKey && !s.modKey && !s.altKey);
+      rulesFor = { from, newer, rules, plain };
+    }
     return rulesFor.rules;
   };
+  function couldBeShortcut(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return true;
+    threadRules();
+    return rulesFor.plain;
+  }
   /** Whether `el` is in T3's shortcut recorder, where the key is being recorded. */
   const recording = (el) => Boolean(KEYBINDING_CAPTURE && el?.closest?.(KEYBINDING_CAPTURE));
   const inConfirmation = (el) => Boolean(el?.closest?.(CONFIRMATION));
@@ -1940,7 +1876,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
    * first listener (the older builds run both in the bubble phase).
    */
   function onThreadKey(event, phase = "any") {
-    if (event.defaultPrevented || !splitsProjects()) return false;
+    if (event.defaultPrevented || !couldBeShortcut(event) || !splitsProjects()) return false;
     if (editor?.contains(event.target)) return false; // typing a profile's name
     if (recording(event.target)) return false;
     const command = commandFor(event, threadRules(), mac, () => shortcutContext(event.target));
@@ -1953,17 +1889,21 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     // builds run none of them from inside a confirmation: T3 holds the key there itself. The
     // older ones still step and jump from one, so t3+ does too, in the profile.
     if (doc.querySelector(OWN_SHEET) || (newerRules() && inConfirmation(event.target))) return false;
-    if (!profileThreads(0)) return false; // no thread list here (Settings): T3 has none either
+    const threads = profileThreads(0);
+    if (!threads) return false; // no thread list here (Settings): T3 has none either
     event.preventDefault(); // T3 skips a key that is handled
     if (event.repeat) return true; // T3 does not repeat them either
-    // A switch still sliding: landed first, so the keys are the new profile's.
-    if (slide) landNow({ navigate: false });
-    const threads = profileThreads(0) ?? [];
-    const target = threadTarget(command, threads.map((t) => t.key), currentThreadKey());
+    // A preview under the fingers hasn't switched profiles.
+    landNow();
+    const target = threadTarget(command, threads.map((t) => t.key), navigation.pending?.thread ?? currentThreadKey());
     // Past the profile's last thread: nowhere, never into another profile. Else opened as
     // a profile switch opens one: its row clicked, or by its address when the row is out
     // of reach (a collapsed sidebar is inert, and T3's keys still work there).
-    if (target) navigate(target);
+    if (target) {
+      const view = slideView?.element();
+      const row = view ? view.querySelector(`[${T3PLUS.statusThreadAttr}="${cssEscape(target)}"]`) : rowOf(sidebarInner(), target);
+      openAfterPaint(state.active, target, row);
+    }
     return true;
   }
   // T3's ⌘ hints (shown while the keys are held) number the rows of every profile. While
@@ -2087,7 +2027,7 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     // A key pressed since (not the send key still held: T3 does not repeat it either): what
     // opens next is the user's.
     if (sendNext && !event.repeat && !MODIFIER_KEYS.has(event.key)) dropNote();
-    if (event.repeat || event.isComposing || !newerRules() || !splitsProjects()) return;
+    if (event.repeat || event.isComposing || !couldBeShortcut(event) || !newerRules() || !splitsProjects()) return;
     const el = event.target;
     if (!el?.closest?.(T3_SELECTORS.composerEditor) || !el.closest(T3_SELECTORS.chatComposerArea) || !sendsToNext(event)) return;
     const from = currentThread();
@@ -2129,8 +2069,8 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     try {
       const sent = sendNext;
       const thread = move?.action === "PUSH" ? threadKeyFromPath(move.nextLocation?.pathname ?? "") : null;
-      // Never one this window opens itself (a switch, its slide).
-      if (!running || !sent || !thread || slide || landing || (opening && Date.now() - opening.at < 1500)) return false;
+      // Never while previewing another profile or opening a thread ourselves.
+      if (!running || !sent || !thread || slide || pendingThread()) return false;
       const owner = threadProfile(thread);
       const at = Date.now();
       if (owner === null || owner === state.active || !afterSend(sent, thread, at)) return false;
@@ -2228,9 +2168,10 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return; // held down: one switch
-    switchTo(target.id); // its side, from the profile open once any slide has landed
+    switchTo(target.id);
   };
   const onClick = (event) => {
+    if (navigation.pending?.profile != null && !event.defaultPrevented && event.target.closest?.(`${T3_SELECTORS.sidebarRow}, [${T3PLUS.statusThreadAttr}], a[href]`)) navigation.cancel();
     if (!swallowClick) return;
     swallowClick = false;
     event.preventDefault();
@@ -2317,17 +2258,19 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     return inner?.querySelector(T3_SELECTORS.projectFolderItem)?.parentElement ?? null;
   }
 
-  /** `found`: the sidebar the app's check found just now (not searched for again). */
-  function sync(found = null) {
+  // The app replaces positions whenever the list, its order or a parent
+  // changes. A new title or status alone cannot change profile membership.
+  let filtered = null;
+  function sync(found = null, positions = null) {
+    const previous = filtered;
+    filtered = null;
     if (found) keepInner(found);
     if (!isEnabled() || !loaded) {
+      if (navigation.pending?.profile != null) navigation.cancel();
+      finishLanding?.();
       watchWheel(null);
       if (slide) {
-        // Profiles turned off mid-switch: dropped, the list (and the chat) as they were.
-        slide.committed = false;
-        slide.navPending = false;
-        slide.fade?.show();
-        land(slide);
+        landNow();
         gesture = null;
       }
       if (bar.isConnected) bar.remove();
@@ -2346,6 +2289,11 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     }
     if (bar.parentElement !== footer || footer.firstElementChild !== bar) footer.prepend(bar);
     renderDots();
+    if (positions && previous?.positions === positions && previous.state === state && previous.footer === footer && !slide) {
+      filtered = previous;
+      followRoute();
+      return;
+    }
     // Hidden rows are also inert: T3's arrow-key navigation in the sidebar skips
     // [inert] rows, and stopped at a hidden one (display: none takes no focus).
     const hide = (el, off) => {
@@ -2369,7 +2317,11 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
     // its folder in data-sidebar-parent, or the thread T3 nests it under (a fork, a
     // subagent: in that thread's folder, noted just above). Pinned and settled threads
     // stay everywhere.
-    for (const item of inner.querySelectorAll(T3_SELECTORS.threadItem)) {
+    // Remember the keyboard order in this same walk. While T3's search is
+    // showing instead, keep the previous list for its thread shortcuts.
+    const items = inner.querySelectorAll(T3_SELECTORS.threadItem);
+    const listed = new Set();
+    for (const item of items) {
       const project = parentProject(rowParentOf(item.querySelector(T3_SELECTORS.rowParent)));
       const thread = item.getAttribute(T3_ATTRS.threadItem);
       if (thread && (threadProjects.get(thread) ?? null) !== project) {
@@ -2381,14 +2333,18 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
           if (threadProjects.size > 3000) threadProjects.delete(threadProjects.keys().next().value);
         }
       }
-      hide(item, project !== null && profileOf(state, project) !== state.active);
+      const visible = inOpenProfile(project);
+      hide(item, !visible);
+      if (visible && thread && !thread.startsWith(DRAFT_PREFIX) && !item.closest(`[${T3PLUS.ownedAttr}]`)) listed.add(thread);
     }
-    profileThreads(0); // the open profile's threads as listed, for T3's search (its keys still jump over the list)
+    if (items.length) lastListed = [...listed];
+    if (positions) filtered = { positions, footer, state };
     followRoute();
   }
 
   return {
     sync,
+    navigation,
     get state() {
       return state;
     },
@@ -2420,6 +2376,8 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
       return load();
     },
     stop() {
+      navigation.cancel();
+      filtered = null;
       changedEvent?.removeListener?.(onChanged);
       doc.removeEventListener("pointerdown", onPointerDown, true);
       doc.removeEventListener("pointermove", onPointerMove, true);
@@ -2455,17 +2413,11 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
         win.clearTimeout(persistTimer);
         persistTimer = null;
       }
-      if (slide) {
-        // Stopped mid-switch: dropped (nothing is saved after stop).
-        slide.committed = false;
-        slide.navPending = false;
-        land(slide);
-      }
+      landNow();
       if (gesture) win.cancelAnimationFrame?.(gesture.frame);
       gesture = null;
       for (const el of doc.querySelectorAll("[data-t3plus-profile-next]")) el.remove();
       releaseFocus?.();
-      threadFade?.cancel();
       dragging?.ghost.remove();
       dragging?.shield.remove();
       dragging = null;
@@ -2487,15 +2439,14 @@ export function createProfiles({ win, doc, area, changedEvent, isEnabled = () =>
      *                                  unfindable here), drawn again by redraw() where what it
      *                                  shows has changed (true: something was),
      *   hold()                         a slide moves it: it goes out as it is,
-     *   release()                      the slide is over: drawn now for the profile open }
+     *   show()                         draw the open profile now, releasing any hold }
      */
     setSlideView(view) {
       slideView = view;
     },
-    /** Ends a switch's slide now, as a click mid-slide does (the app's view goes on or off
-     *  screen under it: what it moves is no longer what shows). */
-    landNow: () => landNow(),
-    /** A switch sliding (or following the fingers), or a project being dragged to a dot:
+    /** Drop the preview when the app changes the view it was moving. */
+    landNow,
+    /** A swipe in progress or a project being dragged to a dot:
      *  other main-thread work waits for it (the app's glow warming). */
     busy: () => slide !== null || dragging !== null,
     /** For tests and the settings panel. */

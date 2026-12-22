@@ -37,11 +37,13 @@ const RULES = Object.freeze({
     profiles: asBool,
     statusColors: asBool,
     statusBadges: asBool,
+    settledSearch: asBool,
     subagentShape: (value) => (value === SAME_AS_BOT || (typeof value === "string" && Object.hasOwn(BOT_SHAPES, value)) ? value : undefined),
     subagentColor: (value) => (value === SAME_AS_BOT || PICKABLE_BOT_COLORS.includes(value) ? value : undefined),
   },
   chat: { bubble: asColor },
   home: { widgets: asBool },
+  general: { profilesOnly: asBool },
   demo: { enabled: asBool },
 });
 
@@ -69,6 +71,23 @@ export function normalizeSettings(raw) {
     for (const [leaf, rule] of Object.entries(leaves)) settings[group][leaf] = rule(given[leaf]) ?? DEFAULT_SETTINGS[group][leaf];
   }
   return settings;
+}
+
+/**
+ * The settings as drawn: with Profiles only on, profiles and nothing else (no background,
+ * glass, bot rows, usage widgets, bubble color or Status view), whatever is chosen for them.
+ * The choices themselves are kept: turned off again, everything is as it was.
+ */
+export function inUse(settings) {
+  if (!settings?.general?.profilesOnly) return settings;
+  return {
+    ...settings,
+    composerGradient: { ...settings.composerGradient, enabled: false },
+    glass: { ...settings.glass, enabled: false },
+    sidebar: { ...settings.sidebar, bots: false, profiles: true, settledSearch: false },
+    chat: { ...settings.chat, bubble: "theme" },
+    home: { ...settings.home, widgets: false },
+  };
 }
 
 export function defaultSettings() {

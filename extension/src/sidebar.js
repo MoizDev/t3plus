@@ -48,20 +48,24 @@ export function scanSidebar(inner, { textOf = null } = {}) {
     const item = row.closest(T3_SELECTORS.threadItem);
     if (!item || item.getAttribute("data-thread-item") !== id) continue;
     const parent = row.getAttribute("data-sidebar-parent");
-    const titleInfo = readRowTitle(row, textOf);
     threads.push({
       key: id,
       li: item,
-      row,
       parent,
       folderKey: parent?.startsWith(SIDEBAR_ROW_PREFIX.folder) ? parent.slice(SIDEBAR_ROW_PREFIX.folder.length) : null,
-      title: titleInfo.title,
-      titleEl: titleInfo.titleEl,
-      ariaLabel: row.getAttribute("aria-label") ?? "",
-      current: row.getAttribute("aria-current") === "page",
+      ...readThreadContent(row, textOf),
     });
   }
   return { threads, folders };
+}
+
+/** A thread whose identity, position and parent stayed the same. */
+export function readThreadContent(row, textOf = null) {
+  return {
+    row, ...readRowTitle(row, textOf),
+    ariaLabel: row.getAttribute("aria-label") ?? "",
+    current: row.getAttribute("aria-current") === "page",
+  };
 }
 
 // While T3 writes a new title, newer builds lay a shimmering copy of it inside the title span

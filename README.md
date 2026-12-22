@@ -135,6 +135,9 @@ Everything is in Settings → t3+, with previews.
 <img src="media/settings.png" alt="The t3+ section in T3 Code's settings: the Applying bar and the background preview" width="100%">
 
 - **Per profile and device:** the bar at the top picks what you're changing. Use for all makes a setting the same everywhere again.
+- **Profiles only:** turns off everything else. Your other choices come back when you turn it off.
+- **Bot colors:** a color picked for a bot goes on its project's icon in T3 too.
+- **Settled search:** a search under Settled in the sidebar finds any settled thread, by title, project or what was said.
 - **Changelog:** at the bottom. Click it to see what changed.
 
 <img src="media/settings-features.png" alt="t3+ features in Settings: bot style, status colors with a preview, status badges, subagents" width="100%">

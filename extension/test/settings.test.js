@@ -70,7 +70,7 @@ test("v1 settings (composerGradient only) upgrade with glass and sidebar default
   assert.equal(result.version, 2);
   assert.deepEqual(result.composerGradient, { ...v1.composerGradient, dither: true, ditherSize: "medium", ditherStyle: "bayer" });
   assert.deepEqual(result.glass, { enabled: true, strength: 85 });
-  assert.deepEqual(result.sidebar, { bots: true, botsDefault: true, botStyle: "classic", profiles: true, statusColors: false, statusBadges: false, subagentShape: "same", subagentColor: "same" });
+  assert.deepEqual(result.sidebar, { bots: true, botsDefault: true, botStyle: "classic", profiles: true, statusColors: false, statusBadges: false, settledSearch: true, subagentShape: "same", subagentColor: "same" });
   assert.deepEqual(normalizeSettings({ glass: { enabled: "no", strength: 400 } }).glass, { enabled: true, strength: 100 });
 });
 

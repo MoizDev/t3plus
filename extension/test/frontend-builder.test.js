@@ -349,7 +349,7 @@ test("builder: by default the boot stub is inject/frontend-boot.js with the page
 
 // The real app, read only: T3PLUS_TEST_APP=<path to a T3 Code .app that loads custom frontends>.
 const REAL = process.env.T3PLUS_TEST_APP;
-test("builder: the real app's page, 1101 files, its one menu call rewritten, in well under a second", { skip: !(REAL && existsSync(join(REAL, "Contents/Resources/app.asar"))) && "set T3PLUS_TEST_APP to a T3 Code app to build from it" }, (t) => {
+test("builder: the real app's page, all client files, its one menu call rewritten, in well under a second", { skip: !(REAL && existsSync(join(REAL, "Contents/Resources/app.asar"))) && "set T3PLUS_TEST_APP to a T3 Code app to build from it" }, (t) => {
   const home = mkdtempSync(join(tmpdir(), "t3plus-frontend-real-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   assert.equal(customFrontendSupported(REAL), true);
@@ -361,12 +361,20 @@ test("builder: the real app's page, 1101 files, its one menu call rewritten, in 
   assert.equal(stamp.menu, "rewritten");
   assert.equal(stamp.t3Version, bundledClientInfo(REAL).t3Version);
   const dir = join(home, "frontend");
-  assert.equal(listAll(dir).length, 1101 + 1, "T3's files and the stamp");
+  // Nightly builds add and remove assets. Check the exact files in this build.
+  const files = listAll(dir);
+  const archive = openAsar(join(REAL, "Contents/Resources/app.asar"));
+  try {
+    const source = archive.list(CLIENT).map(({ path }) => path.slice(CLIENT.length + 1));
+    assert.deepEqual(files, [...source, "t3plus-frontend.json"].sort(), "T3's files and the stamp");
+  } finally {
+    archive.close();
+  }
   const html = readFileSync(join(dir, "index.html"), "utf8");
   assert.match(html, /^<!doctype html>\s*<html[^>]*>\s*<head><script id="t3plus-boot">/i);
   let own = 0;
   let theirs = 0;
-  for (const f of listAll(dir).filter((f) => /\.m?js$/.test(f))) {
+  for (const f of files.filter((f) => /\.m?js$/.test(f))) {
     const text = readFileSync(join(dir, f), "utf8");
     own += text.split(OWN).length - 1;
     theirs += text.split(CALL).length - 1;

@@ -167,7 +167,7 @@ export function normalizeBotPrefsMap(raw) {
  */
 export const knownBotTitle = (title) => String(title ?? "").slice(0, 120);
 
-/** Bots seen in the sidebar, as stored: { key: { title, seenAt, projectColor? } }, anything else dropped. */
+/** Bots seen in the sidebar, as stored: { key: { title, seenAt, projectColor?, folderKey? } }, anything else dropped. */
 export function normalizeKnownBots(raw) {
   const out = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
@@ -177,6 +177,8 @@ export function normalizeKnownBots(raw) {
     if (v && typeof v === "object" && typeof v.title === "string") {
       out[k] = { title: knownBotTitle(v.title), seenAt: Number(v.seenAt) || 0 };
       if (typeof v.projectColor === "string" && /^#[0-9a-f]{6}$/i.test(v.projectColor)) out[k].projectColor = v.projectColor;
+      // The folder it was last seen in: its profile, for Settings' list when its row is not on screen.
+      if (typeof v.folderKey === "string" && v.folderKey && v.folderKey.length <= 300) out[k].folderKey = v.folderKey;
     }
   }
   return out;
@@ -288,6 +290,7 @@ export function resolveBotPresentation(bot, prefs) {
     paint,
     mood,
     fill: art.url,
+    ...(art.ready ? { sheet: art.ready } : {}),
     frames: art.frames,
     duration: art.duration,
     clip: botClipPath(shape),
@@ -310,8 +313,8 @@ function faceBadge(bot, prefs, paint) {
 // Every check re-applied every bot's face (six style reads, two of them data URLs of a
 // few KB), also for the other profiles' hidden rows.
 const applied = new WeakMap(); // element -> the view's fields as written (and t3+'s avatars: their face and badge children)
-const AVATAR_FIELDS = ["fill", "clip", "edge", "frames", "duration", "shape", "mood", "badge"];
-const sameFace = (was, view) => Boolean(was) && AVATAR_FIELDS.every((name) => was[name] === (view[name] ?? null));
+const AVATAR_FIELDS = ["fill", "sheet", "clip", "edge", "frames", "duration", "shape", "mood", "badge"];
+const sameFace = (was, view) => Boolean(was) && AVATAR_FIELDS.every((name) => (was[name] ?? null) === (view[name] ?? null));
 
 // t3+'s own avatars (a sidebar row's, the Status view's, Settings') show the face and its
 // badge on two children of their own, and the sprite clock steps those. The avatar holds
@@ -365,7 +368,7 @@ function paintFace(el, view, own) {
     setVar(el, "--t3plus-bot-clip", view.clip);
     setVar(el, "--t3plus-bot-edge", view.edge);
     const animated = view.frames > 1;
-    setVar(el, "--t3plus-bot-frames", animated ? String(view.frames) : null);
+    setVar(el, "--t3plus-bot-frames", animated && !view.sheet ? String(view.frames) : null);
     setAttr(el, "data-t3plus-shape", view.shape);
     setAttr(el, "data-t3plus-mood", view.mood ?? null);
     setAttr(el, "data-animated", animated ? "" : null);
@@ -374,6 +377,13 @@ function paintFace(el, view, own) {
     setAttr(el, "data-badge", badge ? (badge.frames > 1 ? "animated" : "") : null);
     if (own) Object.assign(drawn, avatarParts(el, badge));
     applied.set(el, drawn);
+    // The row may have been recycled, restyled or cleared during encoding.
+    // Only the presentation that asked for the picture may install it.
+    view.sheet?.then((url) => {
+      if (applied.get(el) !== drawn) return;
+      setVar(el, "--t3plus-bot-fill", url);
+      setVar(el, "--t3plus-bot-frames", String(view.frames));
+    });
   }
   // The frames are stepped by one shared clock (spriteClock.js; it reads a sprite's frames
   // and duration, and steps only one that moves), told on every draw, drawn anew or not:

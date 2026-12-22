@@ -36,6 +36,56 @@
  * faces' frames), and every transition stops under prefers-reduced-motion.
  */
 
+/* Show streamed blocks as they arrive. Explicit subjects keep this rule out
+   of Blink's universal selector bucket, even in a very long conversation. */
+html[data-t3plus-fast] .chat-markdown[data-streaming] > p,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > div,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > pre,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > ol,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > ul,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > blockquote,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > table,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > section,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > hr,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > figure,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > span,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > h1,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > h2,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > h3,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > h4,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > h5,
+html[data-t3plus-fast] .chat-markdown[data-streaming] > h6,
+html[data-t3plus-fast] .chat-markdown[data-streaming] .chat-markdown-shiki,
+html[data-t3plus-fast] .chat-markdown[data-streaming] .chat-markdown-mermaid {
+  transition: none !important;
+}
+
+/* Keep transition-end events for controls and panels that use them for
+   cleanup. Leave disabled panel motion and animated activity indicators alone. */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-t3plus-fast] {
+    --default-transition-duration: 1ms;
+  }
+  html[data-t3plus-fast][data-panel-animations="true"],
+  html[data-t3plus-fast] [data-panel-animations="true"] {
+    --panel-animation-duration: 1ms !important;
+  }
+  html[data-t3plus-fast] .transition-colors,
+  html[data-t3plus-fast] .transition-opacity,
+  html[data-t3plus-fast] .transition-shadow,
+  html[data-t3plus-fast] .transition-transform,
+  html[data-t3plus-fast] .transition-all,
+  html[data-t3plus-fast] .transition {
+    transition-duration: 1ms !important;
+  }
+}
+
+/* Give a selection the same feedback while T3 opens its destination. */
+[data-t3plus-opening] {
+  background-color: var(--contrast-sidebar-row-active, var(--sidebar-row-active, color-mix(in srgb, var(--foreground) 9%, transparent))) !important;
+  transition: none !important;
+}
+
 /* ---------- Theme hue ---------- */
 
 /* The one hue t3+ paints its theme-colored things in (the glow, its Smooth look and
@@ -220,8 +270,8 @@ html[data-t3plus-dithered] .t3plus-preview-pane:has(> .t3plus-glow:not([hidden])
 }
 .t3plus-glow[data-ready] .t3plus-glow-pos > div {
   transition:
-    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 1ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 1ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -841,11 +891,17 @@ html[data-t3plus-glass] [data-t3plus-surface]:not([data-slot="composer-shell"] *
   border-radius: 999px;
   background: var(--input);
   cursor: pointer;
-  transition: background-color 150ms ease;
+  transition: background-color 1ms ease;
 }
 
 .t3plus-switch[aria-checked="true"] {
   background: var(--primary);
+}
+
+/* Held by another setting (Profiles only). */
+.t3plus-switch:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .t3plus-switch-thumb {
@@ -857,7 +913,7 @@ html[data-t3plus-glass] [data-t3plus-surface]:not([data-slot="composer-shell"] *
   border-radius: 999px;
   background: #fff;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
-  transition: transform 150ms ease;
+  transition: transform 1ms ease;
 }
 
 .t3plus-switch[aria-checked="true"] .t3plus-switch-thumb {
@@ -1308,6 +1364,62 @@ html[data-t3plus-glass] [data-t3plus-surface]:not([data-slot="composer-shell"] *
 .t3plus-bots-search:focus-visible {
   border-color: var(--contrast-ring, var(--ring, var(--primary)));
 }
+/* The list's filters, under the search: a row of chips for the profile, one for settled or not. */
+.t3plus-bots-filters {
+  flex: none;
+  display: grid;
+  gap: 0.25rem;
+  margin: -0.125rem 0.5rem 0.375rem;
+}
+.t3plus-bots-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.t3plus-bots-filter[hidden] {
+  display: none;
+}
+.t3plus-bots-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  min-width: 0;
+  max-width: 100%;
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 1ms ease, color 1ms ease, border-color 1ms ease;
+}
+.t3plus-bots-chip > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t3plus-bots-chip:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--contrast-accent, var(--accent, var(--muted))) 60%, transparent);
+}
+.t3plus-bots-chip[aria-checked="true"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  color: var(--foreground);
+}
+.t3plus-bots-chip:focus-visible {
+  outline: 2px solid var(--contrast-ring, var(--ring, var(--primary)));
+  outline-offset: 1px;
+}
+.t3plus-bots-chip-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+}
 .t3plus-bots {
   flex: 1;
   min-height: 0;
@@ -1494,7 +1606,8 @@ html[data-t3plus-glass] [data-t3plus-surface]:not([data-slot="composer-shell"] *
 
 @media (prefers-reduced-motion: reduce) {
   .t3plus-switch,
-  .t3plus-switch-thumb {
+  .t3plus-switch-thumb,
+  .t3plus-bots-chip {
     transition: none;
   }
 }
@@ -1517,6 +1630,7 @@ html[data-t3plus-glass] [data-t3plus-surface]:not([data-slot="composer-shell"] *
      here: outlined instead, unless the focus ring is there. */
   .t3plus-button[aria-pressed="true"]:not(:focus-visible),
   .t3plus-bot-pick[aria-selected="true"]:not(:focus-visible),
+  .t3plus-bots-chip[aria-checked="true"]:not(:focus-visible),
   .t3plus-swatch[aria-pressed="true"]:not(:focus-visible) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -1969,9 +2083,9 @@ html[data-t3plus-glass] [data-thread-details-card] {
   transform-origin: bottom center;
   translate: var(--tip-x, 0) var(--tip-y, 0);
   transition:
-    opacity 150ms ease,
-    scale 150ms ease,
-    translate 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 1ms ease,
+    scale 1ms ease,
+    translate 1ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .t3plus-tip[data-open] {
@@ -1982,8 +2096,8 @@ html[data-t3plus-glass] [data-thread-details-card] {
 /* First appearance: show in place; only opacity and scale animate. */
 .t3plus-tip[data-instant] {
   transition:
-    opacity 150ms ease,
-    scale 150ms ease;
+    opacity 1ms ease,
+    scale 1ms ease;
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -2045,8 +2159,8 @@ html[data-t3plus-glass] [data-thread-details-card] {
   pointer-events: none;
   opacity: 0;
   transition:
-    opacity 150ms ease,
-    translate 90ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 1ms ease,
+    translate 1ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .t3plus-w-hover[data-on] {
@@ -2072,12 +2186,12 @@ html[data-t3plus-glass] [data-thread-details-card] {
   margin-top: -0.25rem;
   border-radius: 999px;
   box-shadow: 0 0 0 2px var(--card, #111);
-  transition: translate 90ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: translate 1ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Heatmap: the hovered day gets a ring. */
 .t3plus-w-cell:not([data-future]) {
-  transition: box-shadow 120ms ease;
+  transition: box-shadow 1ms ease;
 }
 
 .t3plus-w-cell:not([data-future]):hover,
@@ -2163,7 +2277,7 @@ html[data-t3plus-settings] #t3plus-appearance {
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: rotate(-45deg);
-  transition: transform 150ms ease;
+  transition: transform 1ms ease;
 }
 .t3plus-advanced[open] > .t3plus-advanced-summary::before,
 .t3plus-changelog-toggle[aria-expanded="true"]::before {
@@ -2483,8 +2597,8 @@ html[data-t3plus-demo] img[data-t3plus-demo-badge] {
   /* The share of the profile's color: a stronger one on light pages (the light block). */
   background: color-mix(in srgb, var(--t3plus-profile-color, var(--foreground)) var(--t3plus-dot-mix, 32%), transparent);
   transition:
-    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 200ms ease;
+    width 1ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 1ms ease;
 }
 .t3plus-profile-dot:hover::before {
   background: color-mix(in srgb, var(--t3plus-profile-color, var(--foreground)) var(--t3plus-dot-hover-mix, 60%), transparent);
@@ -2545,7 +2659,7 @@ html:not([data-t3plus-profile-drag]) .t3plus-profiles:not(:hover) .t3plus-profil
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
-  transition: color 200ms ease, background-color 200ms ease;
+  transition: color 1ms ease, background-color 1ms ease;
 }
 .t3plus-profiles-name:empty {
   display: none;
@@ -2577,9 +2691,9 @@ html[data-t3plus-profile-drag] .t3plus-profiles-name {
   inherits: true;
   initial-value: 0;
 }
-/* The glide runs on the sky alone (on <html> it restyled the whole page every frame). */
+/* Only the sky needs to update when changing profile colors. */
 html[data-t3plus-sky-ready] .sidebar-stage-backdrop {
-  transition: --t3plus-sky-turn 400ms ease, --t3plus-sky-mix 400ms ease;
+  transition: --t3plus-sky-turn 1ms ease, --t3plus-sky-mix 1ms ease;
 }
 html[data-t3plus-sky] .sidebar-stage-backdrop,
 .t3plus-pp-sky[data-tint] {
@@ -3616,7 +3730,7 @@ html:not(.dark) .t3plus-status-row[aria-current="page"] {
   width: 0.875rem;
   height: 0.875rem;
   margin-inline-start: 0.125rem;
-  transition: transform 160ms ease;
+  transition: transform 1ms ease;
 }
 .t3plus-status-head[aria-expanded="true"] > svg {
   transform: rotate(90deg);
@@ -4045,4 +4159,95 @@ html[data-t3plus-jump-hints] [data-jump-hint]:not(.t3plus-jump-hint) {
 [data-t3plus-jump-slot] > :not([data-jump-hint]) {
   visibility: hidden !important;
   position: absolute !important;
+}
+
+/* ---------- The search under T3's Settled shelf (settledSearch.js) ---------- */
+/* While it has text, T3's settled rows and its "Show more" make way for the matches. */
+[data-t3plus-settled-searching] > li[data-sidebar-parent="shelf:settled"],
+[data-t3plus-settled-searching] > li:has([data-sidebar-parent="shelf:settled"]),
+[data-t3plus-settled-searching] > li:has([data-sidebar-row="settled:more"]) {
+  display: none !important;
+}
+.t3plus-settled-search {
+  list-style: none;
+  margin: 0.125rem 0.125rem 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+.t3plus-settled-input {
+  width: 100%;
+  height: 1.75rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--contrast-sidebar-border, var(--sidebar-border, color-mix(in srgb, var(--foreground) 12%, transparent)));
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.75rem;
+  outline: none;
+}
+.t3plus-settled-input::placeholder {
+  color: var(--muted-foreground);
+}
+.t3plus-settled-input:focus-visible {
+  border-color: var(--contrast-ring, var(--ring, var(--primary)));
+}
+.t3plus-settled-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.t3plus-settled-hits[hidden],
+.t3plus-settled-note[hidden] {
+  display: none;
+}
+.t3plus-settled-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.0625rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.3125rem 0.5rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: color-mix(in srgb, var(--foreground) 75%, transparent);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: start;
+  cursor: pointer;
+}
+.t3plus-settled-hit:hover,
+.t3plus-settled-hit:focus-visible {
+  background: var(--contrast-sidebar-row-hover, var(--sidebar-row-hover, color-mix(in srgb, var(--foreground) 6%, transparent)));
+  color: var(--foreground);
+  outline: none;
+}
+.t3plus-settled-hit-title,
+.t3plus-settled-hit-meta,
+.t3plus-settled-hit-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3plus-settled-hit-meta,
+.t3plus-settled-hit-snippet,
+.t3plus-settled-note {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+.t3plus-settled-note {
+  margin: 0.25rem 0.5rem;
+}
+@media (forced-colors: active) {
+  .t3plus-settled-input {
+    border-color: CanvasText;
+  }
+  .t3plus-settled-hit:hover,
+  .t3plus-settled-hit:focus-visible {
+    outline: 1px solid Highlight;
+  }
 }

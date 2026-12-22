@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LOOK, lookValue, syncComposerSurfaces } from "../src/composer.js";
-import { STORAGE_KEYS, T3PLUS, selectorParts } from "../src/config.js";
+import { BOT_STYLES, STORAGE_KEYS, T3PLUS, selectorParts } from "../src/config.js";
 import { createDomWatcher } from "../src/domWatcher.js";
 import { createProfiles } from "../src/profiles.js";
 import { createScopesStore } from "../src/settingsScopes.js";
@@ -231,49 +231,22 @@ test("the composer editors without hooks are counted only until that has been sa
   assert.equal(syncComposerSurfaces(dom.window.document, true, { countOrphans: false }).orphanEditors, 0);
 });
 
-test("a profile with its own bot look: the sliding copy shows its faces from its first check, and coming back shows the faces it had", async () => {
-  const dom = createDom("/env1/a1", PAGE);
-  const doc = dom.window.document;
-  const win = dom.window;
-  const anims = [];
-  win.Element.prototype.animate = function (keyframes, options) {
-    const a = { el: this, keyframes, options, cancelled: false, onfinish: null, ready: new Promise(() => {}), cancel() { this.cancelled = true; }, finish() { if (!this.cancelled) this.onfinish?.(); } };
-    anims.push(a);
-    return a;
-  };
+test("a direct switch draws the new profile's bot style on the live rows at the first check", async () => {
+  const { app, doc, win } = await setup({ scopes: { "work|*": { "sidebar.botStyle": "space" } } });
   win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  doc.getElementById("list").getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 400, right: 200, bottom: 400 });
-  const storage = createFakeChromeStorage();
-  storage.area.data.set(STORAGE_KEYS.profiles, PROFILES);
-  storage.area.data.set(STORAGE_KEYS.scopes, { version: 1, overrides: { "work|*": { "sidebar.botStyle": "space" } } });
-  storage.area.data.set(STORAGE_KEYS.settings, { sidebar: { botsDefault: true } });
-  let appRef = null;
-  const profiles = createProfiles({ win, doc, area: storage.area, changedEvent: storage.onChanged, onShown: (id) => appRef?.profileShown(id) });
-  const { app } = createApp(dom, storage, { profiles, scopesStore: createScopesStore(storage.area, storage.onChanged) });
-  appRef = app;
-  await app.start();
-  await settle();
-  app.watcher.flush();
+  win.Element.prototype.animate = () => assert.fail("a dot should not start an animation");
   const shapes = () => [...doc.querySelectorAll("#list .t3plus-bot-avatar")].map((a) => a.getAttribute("data-t3plus-shape"));
   const classic = shapes();
-  doc.querySelector('.t3plus-profile-dot[data-profile="work"]').click();
-  const copy = doc.querySelector("[data-t3plus-profile-next]");
-  assert.ok(copy, "it slides");
-  await settle();
-  app.watcher.flush(); // the first check after the click: Work's look drawn on the rows
-  const real = doc.querySelector('#list [data-sidebar-row="env1:b1"] .t3plus-bot-avatar').getAttribute("data-t3plus-shape");
-  assert.equal(copy.querySelector('[aria-label^="Beta"] .t3plus-bot-avatar').getAttribute("data-t3plus-shape"), real, "the copy wears Work's faces: nothing changes when the real list takes over");
-  anims.find((a) => a.el.id === "list" && !a.cancelled).finish();
-  doc.querySelector('.t3plus-profile-dot[data-profile="main"]').click();
-  anims.find((a) => a.el.id === "list" && !a.cancelled).finish();
-  app.watcher.flush();
-  doc.querySelector('.t3plus-profile-dot[data-profile="work"]').click();
-  anims.find((a) => a.el.id === "list" && !a.cancelled).finish();
-  app.watcher.flush();
-  doc.querySelector('.t3plus-profile-dot[data-profile="main"]').click();
-  anims.find((a) => a.el.id === "list" && !a.cancelled).finish();
-  app.watcher.flush();
-  assert.deepEqual(shapes(), classic, "back in Main, its bots wear the faces they had there");
+  assert.equal(classic.length, 2);
+  for (let i = 0; i < 2; i += 1) {
+    doc.querySelector('.t3plus-profile-dot[data-profile="work"]').click();
+    assert.equal(doc.querySelector("[data-t3plus-profile-next]"), null);
+    app.watcher.flush();
+    assert.ok(BOT_STYLES.space.shapes.includes(shapes()[1]));
+    doc.querySelector('.t3plus-profile-dot[data-profile="main"]').click();
+    app.watcher.flush();
+    assert.deepEqual(shapes(), classic, "Main's bots keep their faces");
+  }
   app.stop();
 });
 

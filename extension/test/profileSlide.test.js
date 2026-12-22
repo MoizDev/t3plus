@@ -6,11 +6,8 @@ import { LOOK, lookValue } from "../src/composer.js";
 import { STORAGE_KEYS } from "../src/config.js";
 import { createDom, createFakeChromeStorage, virtualClock } from "./helpers.js";
 
-// The slide between profiles: the open list moves out sideways and a copy of the next
-// profile's list moves in beside it (by a click, the keys, or a swipe that follows the
-// fingers). jsdom has no animations, so a small stand-in records them: `start()` is the
-// compositor taking one over, `finish()` its end, `progress` how far it has eased (as
-// effect.getComputedTiming() reports it; unset: it cannot say).
+// Only a swipe previews a second list. jsdom has no animations, so a small
+// stand-in records the spring-back and how far it has eased (progress).
 
 const folder = (key) =>
   `<li data-testid="sidebar-project-folder"><button data-sidebar-row="folder:${key}" aria-expanded="true" id="h-${key.replace("/", "-")}"><span class="truncate">${key}</span></button></li>`;
@@ -33,12 +30,9 @@ function setup({ rows = ROWS, stored = TWO, reduced = false, path = "/env/a1", e
   const clock = virtualClock(win);
   const anims = [];
   win.Element.prototype.animate = function (keyframes, options) {
-    let start;
     const a = {
       el: this, keyframes, options, onfinish: null, cancelled: false, progress: undefined,
       effect: { getComputedTiming: () => ({ progress: a.progress }) },
-      ready: new Promise((resolve) => (start = resolve)),
-      start: () => start(),
       cancel() { this.cancelled = true; },
       finish() { if (!this.cancelled) this.onfinish?.(); },
     };
@@ -78,13 +72,6 @@ function setup({ rows = ROWS, stored = TWO, reduced = false, path = "/env/a1", e
     copy: () => doc.querySelector("[data-t3plus-profile-next]"),
     dot: (id) => doc.querySelector(`.t3plus-profile-dot[data-profile="${id}"]`),
     off: (root, sel) => root.querySelector(sel).closest("li").hasAttribute("data-t3plus-profile-off"),
-    /** The compositor has the slide: the thread may be asked for now. */
-    async started() {
-      for (const a of live()) a.start();
-      await clock.advance(0); // their ready promises settle
-      await clock.frames(1); // the frame after
-      await clock.advance(0);
-    },
     finish: () => live().find((a) => a.el === list)?.finish(),
     key: (digit, repeat = false) => doc.body.dispatchEvent(new win.KeyboardEvent("keydown", { code: `Digit${digit}`, key: String(digit), ctrlKey: true, shiftKey: true, repeat, bubbles: true, cancelable: true })),
     wheel: (deltaX, deltaY = 0, target = doc.querySelector('[data-sidebar-row="env:a1"]') ?? list) => {
@@ -95,61 +82,68 @@ function setup({ rows = ROWS, stored = TWO, reduced = false, path = "/env/a1", e
   };
 }
 
-test("a switch slides: a copy of the next profile's list comes in beside the open one, and the real list takes over when it is in place", async () => {
+test("a dot or shortcut switches the real list immediately, even without a frame scheduler", async () => {
   const t = setup();
   await t.profiles.start();
+  const row = t.list.querySelector('[data-sidebar-row="env:b1"]');
+  t.list.cloneNode = () => assert.fail("no copy on a direct switch");
+  t.list.getBoundingClientRect = () => assert.fail("no layout for a slide");
   t.dot("work").click();
-  const copy = t.copy();
-  assert.ok(copy, "the next profile's list slides in");
-  assert.equal(copy.getAttribute("aria-hidden"), "true");
-  assert.ok(copy.hasAttribute("inert"));
-  assert.equal(t.off(copy, '[data-sidebar-parent="folder:p/b"]'), false, "the copy shows Work's folders");
-  assert.equal(copy.querySelector('[data-sidebar-parent="folder:p/a"]'), null, "Main's rows are not copied at all");
-  assert.equal(copy.querySelectorAll("[data-thread-item], [data-sidebar-row], [data-testid], [id], [tabindex]").length, 0, "nothing in the copy is found as a row, by id, or by Tab");
-  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/a"]'), false, "the real list is unchanged while it slides");
-  assert.equal(t.profiles.state.active, "main");
-  assert.equal(t.dot("work").getAttribute("aria-pressed"), "true", "its dot is the open one already");
-  assert.ok(t.doc.getElementById("group").hasAttribute("data-t3plus-profile-sliding"));
-  const [out, inn] = t.anims;
-  assert.deepEqual(out.keyframes.map((k) => k.transform), ["translate3d(0px, 0px, 0)", "translate3d(-212px, 0px, 0)"], "out to the left, a list's width and a gap");
-  assert.deepEqual(inn.keyframes.map((k) => k.transform), ["translate3d(212px, 0px, 0)", "translate3d(0px, 0px, 0)"], "in from the right");
-  assert.equal(t.route(), "/env/a1", "T3 is not asked for the thread before the slide has started");
-  await t.started();
-  assert.equal(t.route(), "/env/b1", "then it is, while the lists move");
-  t.profiles.sync(); // the app's checks after T3 draws it
-  assert.equal(t.off(t.copy(), '[data-sidebar-parent="folder:p/b"]'), false, "the checks leave the copy alone");
-  assert.equal(t.profiles.state.active, "main", "the route does not switch anything mid-slide");
-  t.finish();
-  assert.equal(t.copy(), null);
-  assert.equal(t.list.style.transform, "");
-  assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
   assert.equal(t.profiles.state.active, "work");
-  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/b"]'), false, "the real list shows Work now");
-  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/a"]'), true);
+  assert.equal(t.dot("work").getAttribute("aria-pressed"), "true");
   assert.equal(t.route(), "/env/b1");
+  assert.equal(row.closest("[inert]"), null, "clickable immediately");
+  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/b"]'), false);
+  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/a"]'), true);
+  assert.equal(t.profiles.busy(), false);
+  t.key(1);
+  assert.equal(t.route(), "/env/a1");
+  assert.equal(t.profiles.state.active, "main");
+  assert.ok(row.closest("[inert]"));
+  assert.equal(t.copy(), null);
+  assert.deepEqual(t.anims, []);
   t.profiles.stop();
 });
 
-test("a switch made while one is still sliding: the first lands at once and its thread is not drawn; the same dot again opens it", async () => {
+test("a swipe previews only the destination rows and hands them over on release, without waiting for a frame", async () => {
   const t = setup();
-  const visited = [];
-  const push = t.win.history.pushState.bind(t.win.history);
-  t.win.history.pushState = (st, title, url) => (visited.push(String(url)), push(st, title, url));
   await t.profiles.start();
-  t.dot("work").click();
-  t.dot("main").click(); // straight back, before the first has started
-  assert.equal(t.profiles.state.active, "work", "the first one landed");
-  await t.started();
-  t.finish();
+  t.wheel(90);
+  const copy = t.copy();
+  assert.ok(copy);
+  assert.equal(copy.getAttribute("aria-hidden"), "true");
+  assert.ok(copy.hasAttribute("inert"));
+  assert.equal(t.off(copy, '[data-sidebar-parent="folder:p/b"]'), false);
+  assert.equal(copy.querySelector('[data-sidebar-parent="folder:p/a"]'), null);
+  assert.equal(copy.querySelectorAll("[data-thread-item], [data-sidebar-row], [data-testid], [id], [tabindex]").length, 0);
+  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/a"]'), false);
   assert.equal(t.profiles.state.active, "main");
-  assert.equal(t.route(), "/env/a1", "Work's thread was never asked for");
-  assert.deepEqual(visited.filter((u) => u.includes("b1")), [], "not even on the way");
-  assert.equal(t.doc.querySelectorAll("[data-t3plus-profile-next]").length, 0);
-
-  t.dot("work").click();
-  t.dot("work").click(); // its dot again (a double-click)
+  assert.equal(t.route(), "/env/a1", "a peek never navigates");
+  assert.equal(t.list.style.transform, "translate3d(-90px, 0px, 0)");
+  assert.equal(copy.style.transform, "translate3d(122px, 0px, 0)");
+  t.wheel(0);
   assert.equal(t.profiles.state.active, "work");
-  assert.equal(t.route(), "/env/b1", "landed, and its thread opened right away");
+  assert.equal(t.route(), "/env/b1");
+  assert.equal(t.copy(), null);
+  assert.equal(t.list.style.transform, "");
+  assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
+  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/b"]'), false);
+  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/a"]'), true);
+  assert.equal(t.anims.length, 0, "no animation holds back either the chat or the list");
+  t.profiles.stop();
+});
+
+test("a click takes over a preview without visiting the previewed thread, and a double click opens a thread only once", async () => {
+  const t = setup({ rows: ROWS4, stored: FOUR });
+  await t.profiles.start();
+  const visited = [];
+  t.list.addEventListener("click", (e) => visited.push(e.target.dataset.sidebarRow));
+  t.wheel(90);
+  t.dot("c").click();
+  t.dot("c").click();
+  assert.equal(t.profiles.state.active, "c");
+  assert.equal(t.route(), "/env/c1");
+  assert.deepEqual(visited, ["env:c1"]);
   assert.equal(t.copy(), null);
   t.profiles.stop();
 });
@@ -157,8 +151,7 @@ test("a switch made while one is still sliding: the first lands at once and its 
 test("the copy follows the open-thread highlight T3 moves while it slides", async () => {
   const t = setup();
   await t.profiles.start();
-  t.dot("work").click();
-  await t.started();
+  t.wheel(90);
   // T3 draws the opened thread: the highlight moves from a1 to b1 in the real list.
   t.list.querySelector('[data-sidebar-row="env:a1"]').removeAttribute("aria-current");
   t.list.querySelector('[data-sidebar-row="env:b1"]').setAttribute("aria-current", "page");
@@ -166,7 +159,6 @@ test("the copy follows the open-thread highlight T3 moves while it slides", asyn
   const marked = [...t.copy().querySelectorAll("[aria-current]")].map((el) => el.getAttribute("aria-label"));
   assert.deepEqual(marked, ["env:b1"]);
   assert.equal(t.off(t.copy(), '[aria-label="env:b1"]'), false);
-  t.finish();
   t.profiles.stop();
 });
 
@@ -189,8 +181,6 @@ test("a swipe moves the lists with the fingers: a short one springs back, past a
   // Past a third.
   for (let i = 0; i < 15; i += 1) t.wheel(6);
   await t.clock.advance(300);
-  await t.started();
-  t.finish();
   assert.equal(t.profiles.state.active, "work");
   assert.equal(t.route(), "/env/b1", "and Work's thread opened");
 
@@ -223,17 +213,158 @@ test("swiping past the last profile only gives a little and springs back; turnin
   assert.ok(t.copy(), "Main comes in from the left");
   assert.match(t.copy().style.transform, /^translate3d\(-/);
   await t.clock.advance(300);
-  await t.started();
-  t.finish();
   assert.equal(t.profiles.state.active, "main");
   t.profiles.stop();
 });
 
+test("past the last profile: the list only nudges, never more than 24 px, and springs back as the fingers lift, not after the momentum", async () => {
+  const shown = (t) => Number(/translate3d\((-?[\d.]+)px/.exec(t.list.style.transform)?.[1] ?? 0);
+  const springing = (t) => live(t).find((a) => a.el === t.list && a.keyframes.at(-1).transform === "translate3d(0px, 0px, 0)");
+  const t = setup({ stored: { ...TWO, active: "work" }, path: "/env/b1" });
+  await t.profiles.start();
+  t.profiles.sync();
+  for (let i = 0; i < 3; i += 1) {
+    t.wheel(8);
+    await t.clock.advance(16);
+  }
+  // 24 px of fingers: a nudge of a few px.
+  assert.ok(shown(t) < -4 && shown(t) > -9, `nudges (${shown(t)} px for 24 px)`);
+  // Fingers resting, still on the pad: it stays out.
+  for (let i = 0; i < 6; i += 1) {
+    t.wheel(8);
+    await t.clock.advance(16);
+  }
+  assert.equal(springing(t), undefined, "held out while the fingers move at a steady pace");
+  const out = shown(t);
+  assert.ok(out < 0 && out > -24, `72 px of fingers: still under 24 px (${out} px)`);
+  // The fingers lift: Chromium's empty wheel event. It springs back at once...
+  t.wheel(0, 0);
+  assert.ok(springing(t), "springs back as they lift");
+  assert.equal(springing(t).options.duration, 340, "unhurried, not the shortest slide's 120 ms");
+  // ...and the momentum after it stretches nothing.
+  for (const d of [30, 27, 24, 21, 19, 17, 15]) {
+    t.wheel(d);
+    await t.clock.advance(16);
+  }
+  assert.ok(springing(t), "still springing back");
+  assert.ok(shown(t) >= out, "not pulled out again");
+  t.finish();
+  assert.equal(t.list.style.transform, "");
+  assert.equal(t.profiles.state.active, "work");
+
+  // No lift reported: the momentum, steadily shrinking, is enough.
+  await t.clock.advance(400);
+  for (const d of [8, 8, 8]) t.wheel(d);
+  for (const d of [24, 21, 19, 17, 15]) {
+    assert.equal(springing(t), undefined, "not before five shrinking steps");
+    t.wheel(d);
+    await t.clock.advance(16);
+  }
+  assert.ok(springing(t), "springs back once the momentum shows, not 140 ms after its last event");
+  t.finish();
+  assert.equal(t.profiles.state.active, "work");
+
+  // However far the fingers go, never past 24 px.
+  await t.clock.advance(400);
+  for (let i = 0; i < 60; i += 1) t.wheel(10);
+  assert.ok(shown(t) > -24, `600 px of fingers: ${shown(t)} px`);
+  t.wheel(0, 0);
+  t.finish();
+
+  // The other way, toward Main, is a new swipe at once.
+  for (let i = 0; i < 20; i += 1) t.wheel(-8);
+  assert.ok(t.copy(), "Main comes in");
+  t.profiles.stop();
+});
+
+test("a scroll up and down that set off a little aslant: the list goes back at once and stays put, however long it scrolls", async () => {
+  const springing = (t) => live(t).find((a) => a.el === t.list && a.keyframes.at(-1).transform === "translate3d(0px, 0px, 0)");
+  for (const stored of [TWO, { ...TWO, active: "work" }]) {
+    const t = setup({ stored, path: stored.active === "work" ? "/env/b1" : "/env/a1" });
+    await t.profiles.start();
+    t.profiles.sync();
+    // Mostly sideways for the first few px, then up and down with a little sideways in it.
+    t.wheel(5, 4);
+    t.wheel(3, 2);
+    assert.notEqual(t.list.style.transform, "", "taken for a swipe at first");
+    for (let i = 0; i < 4; i += 1) {
+      t.wheel(1, 9);
+      await t.clock.advance(16);
+    }
+    assert.ok(springing(t), "back as soon as it turns out to be a scroll");
+    t.finish();
+    // The scroll and its momentum go on, a little sideways: the list stays where it is.
+    for (let i = 0; i < 60; i += 1) {
+      t.wheel(i % 3 ? 2 : 0, 12);
+      await t.clock.advance(16);
+    }
+    assert.equal(t.list.style.transform, "");
+    assert.equal(t.copy(), null);
+    assert.equal(live(t).length, 0);
+    assert.equal(t.profiles.state.active, stored.active);
+    t.profiles.stop();
+  }
+});
+
+test("the fingers lift mid-swipe: a short swipe goes back at once and its momentum moves nothing; past a third it switches", async () => {
+  const springing = (t) => live(t).find((a) => a.el === t.list && a.keyframes.at(-1).transform === "translate3d(0px, 0px, 0)");
+  const t = setup();
+  await t.profiles.start();
+  for (let i = 0; i < 5; i += 1) {
+    t.wheel(6);
+    await t.clock.advance(16);
+  }
+  t.wheel(0, 0); // lifted
+  assert.ok(springing(t), "back at once, not after the momentum");
+  for (const d of [5, 4, 3, 2, 2, 1, 1, 1, 1]) {
+    t.wheel(d);
+    await t.clock.advance(16);
+  }
+  assert.ok(springing(t), "the momentum did not pick it up again");
+  t.finish();
+  assert.equal(t.profiles.state.active, "main");
+
+  await t.clock.advance(400);
+  for (let i = 0; i < 14; i += 1) {
+    t.wheel(6);
+    await t.clock.advance(16);
+  }
+  t.wheel(0, 0); // lifted past a third
+  assert.equal(t.profiles.state.active, "work");
+  t.profiles.stop();
+});
+
+test("past the last profile, a momentum tail of a px or two (whole pixels) springs it back too", async () => {
+  const springing = (t) => live(t).find((a) => a.el === t.list && a.keyframes.at(-1).transform === "translate3d(0px, 0px, 0)");
+  const t = setup({ stored: { ...TWO, active: "work" }, path: "/env/b1" });
+  await t.profiles.start();
+  t.profiles.sync();
+  for (let i = 0; i < 6; i += 1) {
+    t.wheel(9);
+    await t.clock.advance(16);
+  }
+  // A finger's jitter, one small step among steady ones: still held.
+  for (const d of [3, 9, 9]) {
+    t.wheel(d);
+    await t.clock.advance(16);
+    assert.equal(springing(t), undefined, `held (${d})`);
+  }
+  for (const d of [2, 2, 1, 1, 1]) {
+    t.wheel(d);
+    await t.clock.advance(16);
+  }
+  assert.ok(springing(t), "a tail of 2, 2, 1, 1, 1: momentum");
+  t.finish();
+  assert.equal(t.profiles.state.active, "work");
+  t.profiles.stop();
+});
+
 test("stopping mid-slide leaves T3's list as it was and saves nothing; with reduced motion a switch is instant", async () => {
-  for (const midway of [(t) => t.dot("work").click(), (t) => [1, 2, 3, 4].forEach(() => t.wheel(6))]) {
+  for (const spring of [false, true]) {
     const t = setup();
     await t.profiles.start();
-    midway(t); // a click's slide, or fingers still on the pad
+    t.wheel(24);
+    if (spring) t.wheel(0);
     assert.ok(t.copy());
     t.profiles.stop();
     assert.equal(t.copy(), null);
@@ -263,14 +394,131 @@ const FOUR = {
   projects: { "p/a": "main", "p/b": "work", "p/c": "c", "p/d": "d" },
   adopted: true,
 };
-const live = (t) => t.anims.filter((a) => !a.cancelled && !a.el.matches(".messages-timeline-scroll")); // the list and its copy
+const live = (t) => t.anims.filter((a) => !a.cancelled);
+
+test("the sidebar gets a frame before the expensive thread mount, and only the last request runs", async () => {
+  const t = setup({ rows: ROWS4, stored: FOUR });
+  const posted = [];
+  t.win.scheduler = { postTask: (fn) => posted.push(fn) };
+  await t.profiles.start();
+  t.dot("work").click();
+  assert.equal(t.profiles.state.active, "work");
+  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/b"]'), false);
+  assert.equal(t.route(), "/env/a1");
+  assert.equal(posted.length, 0);
+  await t.clock.frames();
+  assert.equal(posted.length, 1);
+  t.key(3);
+  posted.shift()();
+  assert.equal(t.route(), "/env/a1", "the superseded request was discarded");
+  await t.clock.frames();
+  posted.shift()();
+  assert.equal(t.route(), "/env/c1");
+  t.profiles.sync();
+  t.dot("work").click();
+  t.dot("c").click();
+  await t.clock.advance(100);
+  assert.equal(posted.length, 0, "back to the current thread before the frame");
+  assert.equal(t.route(), "/env/c1");
+  t.dot("work").click();
+  await t.clock.frames();
+  t.profiles.stop();
+  posted.shift()();
+  assert.equal(t.route(), "/env/c1", "no late click after stopping");
+});
+
+test("a direct row click wins over a scheduled profile navigation, and missed frames recover", async () => {
+  const t = setup({ rows: ROWS + thread("env:b2", "folder:p/b") });
+  t.win.scheduler = { postTask: () => {} };
+  await t.profiles.start();
+  t.dot("work").click();
+  t.list.querySelector('[data-sidebar-row="env:b2"]').click();
+  await t.clock.advance(100);
+  assert.equal(t.route(), "/env/b2");
+  t.profiles.sync();
+  t.dot("main").click();
+  await t.clock.advance(100);
+  assert.equal(t.route(), "/env/a1");
+  t.profiles.stop();
+});
+
+test("a visible swipe finishes from the exact release offset, without blocking the live rows", async () => {
+  const t = setup();
+  await t.profiles.start();
+  t.wheel(90);
+  await t.clock.frames();
+  t.wheel(0);
+  assert.equal(t.profiles.state.active, "work");
+  assert.equal(t.off(t.list, '[data-sidebar-parent="folder:p/b"]'), false);
+  assert.equal(t.copy().hasAttribute("inert"), true);
+  assert.equal(t.copy().querySelector("[data-thread-item], [data-sidebar-row], [id]"), null);
+  const [enter, leave] = live(t);
+  assert.equal(enter.keyframes[0].transform, "translate3d(122px, 0px, 0)");
+  assert.equal(leave.keyframes[0].transform, "translate3d(-90px, 0px, 0)");
+  assert.ok(enter.options.duration <= 115);
+  t.finish();
+  assert.equal(t.copy(), null);
+  assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
+  t.wheel(-90);
+  await t.clock.frames();
+  t.wheel(0);
+  assert.equal(live(t).length, 2);
+  t.dot("work").click();
+  assert.equal(live(t).length, 0);
+  assert.equal(t.copy(), null);
+  t.profiles.stop();
+});
+
+test("the desktop end report commits a swipe immediately even without a last wheel event", async () => {
+  let begin, end;
+  const trackpad = { onBegin: (fn) => ((begin = fn), () => {}), onEnd: (fn) => ((end = fn), () => {}) };
+  const t = setup({ rows: ROWS4, stored: FOUR, trackpad });
+  await t.profiles.start();
+  begin();
+  t.wheel(90);
+  assert.equal(t.route(), "/env/a1");
+  end();
+  assert.equal(t.route(), "/env/b1");
+  assert.equal(t.profiles.state.active, "work");
+  assert.equal(t.copy(), null);
+  for (const dx of [60, 30, 10, 0]) t.wheel(dx);
+  assert.equal(t.copy(), null, "late events do not start another swipe");
+  begin();
+  t.wheel(100);
+  end();
+  assert.equal(t.route(), "/env/c1", "a fresh touch works right away");
+  await t.clock.advance(400);
+  assert.equal(t.profiles.state.active, "c");
+  t.profiles.stop();
+});
+
+test("a swipe restores the last scroll position without reading layout again on release", async () => {
+  const t = setup();
+  const scroller = t.doc.querySelector('[data-slot="scroll-area-viewport"]');
+  let top = 100;
+  let reads = 0;
+  Object.defineProperty(scroller, "scrollTop", { get: () => (reads++, top), set: (v) => (top = v) });
+  await t.profiles.start();
+  t.wheel(90);
+  assert.equal(t.copy().style.transform, "translate3d(122px, 100px, 0)");
+  t.wheel(0);
+  assert.equal(top, 0);
+  assert.equal(reads, 1, "no extra layout after inserting the preview or switching the rows");
+  top = 40;
+  t.wheel(-90);
+  assert.equal(t.copy().style.transform, "translate3d(-122px, -60px, 0)");
+  t.wheel(0);
+  assert.equal(top, 100);
+  assert.equal(reads, 2);
+  t.dot("work").click();
+  assert.equal(top, 40);
+  t.profiles.stop();
+});
 
 test("one swipe is one switch: its momentum (even arriving in bursts after T3 draws the thread) moves nothing more; a pause or the other way starts a new one", async () => {
   const t = setup({ rows: ROWS4, stored: FOUR });
   await t.profiles.start();
   for (let i = 0; i < 40; i += 1) t.wheel(8); // all the way over: switches at once
-  await t.started();
-  t.finish();
   assert.equal(t.profiles.state.active, "work");
   for (const dx of [7, 15, 30, 6, 4, 3, 2, 1]) t.wheel(dx); // momentum, merged into bigger events by a stall
   await t.clock.advance(100);
@@ -279,12 +527,8 @@ test("one swipe is one switch: its momentum (even arriving in bursts after T3 dr
   await t.clock.advance(300);
   assert.equal(t.profiles.state.active, "work", "still one switch");
   for (let i = 0; i < 40; i += 1) t.wheel(8); // after a pause: a new swipe
-  await t.started();
-  t.finish();
   assert.equal(t.profiles.state.active, "c");
   for (let i = 0; i < 40; i += 1) t.wheel(-8); // right away, the other way: a new swipe too
-  await t.started();
-  t.finish();
   assert.equal(t.profiles.state.active, "work");
   t.profiles.stop();
 
@@ -305,30 +549,28 @@ test("fingers back on the pad (T3 reports each touch): the next swipe switches r
   const trackpad = { onBegin: (fn) => ((touch = fn), () => (unsubscribed = true)) };
   const t = setup({ rows: ROWS4, stored: FOUR, trackpad });
   await t.profiles.start();
-  const swipe = async (dx) => {
+  const swipe = (dx) => {
     for (let i = 0; i < 40; i += 1) t.wheel(dx);
-    await t.started();
-    t.finish();
   };
   touch(); // reported before the swipe's first event
-  await swipe(8);
+  swipe(8);
   assert.equal(t.profiles.state.active, "work");
   for (const dx of [7, 5, 3, 2]) t.wheel(dx); // its momentum
   assert.equal(t.copy(), null, "the momentum moves nothing");
   touch(); // fingers down again, no pause at all
-  await swipe(8);
+  swipe(8);
   assert.equal(t.profiles.state.active, "c", "a second swipe, straight after the first");
   // A swipe whose touch is reported only after its first events (T3 busy drawing a
   // thread): that report is its own, and does not let its momentum switch again.
   await t.clock.advance(300); // a pause: the next events start a gesture before any report
-  await swipe(8);
+  swipe(8);
   assert.equal(t.profiles.state.active, "d");
   touch(); // late: this swipe's own touch
   for (const dx of [9, 6, 4]) t.wheel(dx);
   assert.equal(t.copy(), null, "its momentum still moves nothing");
   assert.equal(t.profiles.state.active, "d");
   touch();
-  await swipe(-8);
+  swipe(-8);
   assert.equal(t.profiles.state.active, "c", "the next touch is a new swipe");
   t.profiles.stop();
   assert.equal(unsubscribed, true, "stops listening to touches");
@@ -352,7 +594,6 @@ test("T3's own trackpad back/forward step is not taken during a swipe over the s
   for (let i = 0; i < 6; i += 1) t.wheel(0, 8); // scrolling the list up and down guards nothing
   t.win.history.forward();
   assert.deepEqual(steps, ["back", "forward"]);
-  t.finish();
   t.profiles.stop();
   assert.equal(Object.hasOwn(t.win.history, "back"), false, "History's own methods back on stop");
 });
@@ -377,7 +618,6 @@ test("with T3's report of a gesture's end, the guard holds until it: fingers res
   await t.clock.advance(450);
   t.win.history.back();
   assert.deepEqual(steps, ["back"], "a moment later, back steps are taken again (late events hold it only briefly)");
-  t.finish();
   t.profiles.stop();
   assert.equal(end, null, "stops listening for the end too");
 });
@@ -396,8 +636,6 @@ test("a sideways swipe's own touch, reported late, holds the guard to its end; a
   t.win.history.back();
   assert.deepEqual(steps, [], "held by the late report");
   for (let i = 0; i < 34; i += 1) t.wheel(8); // on to the switch
-  await t.started();
-  t.finish();
   end(); // its end
   await t.clock.advance(250);
   begin(); // the next touch: a back swipe over the chat, say (no sidebar events)
@@ -428,7 +666,6 @@ test("a sideways wheel with no touch reported (a mouse's thumb wheel, Shift+whee
   await t.clock.advance(450);
   t.win.history.back();
   assert.deepEqual(steps, ["back", "back"], "nor after a restart in the middle of a touch");
-  t.finish();
   t.profiles.stop();
 });
 
@@ -438,34 +675,29 @@ test("a key switch during a swipe's momentum is not overridden by it; held keys 
   for (let i = 0; i < 40; i += 1) t.wheel(8);
   t.key(3); // Ctrl+Shift+3 while the momentum still comes in
   for (const dx of [8, 6, 5, 4]) t.wheel(dx);
-  await t.started();
-  t.finish();
   assert.equal(t.profiles.state.active, "c");
   await t.clock.advance(300);
   t.key(4);
   t.key(4, true);
   t.key(4, true); // held down
-  assert.ok(t.copy(), "the first press slides; the repeats do not land it at once");
-  await t.started();
-  t.finish();
+  t.key(1, true);
+  assert.equal(t.route(), "/env/d1", "the first press opens it and repeats are ignored");
+  assert.equal(t.copy(), null);
   assert.equal(t.profiles.state.active, "d");
   t.profiles.stop();
 });
 
-test("the copy survives bots being off (their clean-up), a route followed while a switch lands starts no second slide, and nothing is left behind", async () => {
+test("the copy survives bots being off (their clean-up), and a click during a preview wins over an earlier navigation", async () => {
   const t = setup({ rows: ROWS4, stored: FOUR });
   await t.profiles.start();
-  t.dot("work").click();
+  t.wheel(90);
   clearBotDecoration(t.doc.querySelector('[data-slot="sidebar-inner"]'));
   assert.ok(t.copy(), "bots off removes its own marks, not the copy");
   // A thread of C opens (⌘K, T3 itself) before Work's thread was asked for; then a click on D.
   t.win.history.pushState({}, "", "/env/c1");
   t.profiles.sync();
   t.dot("d").click();
-  await t.started();
-  for (const a of live(t)) a.finish();
-  await t.started();
-  for (const a of live(t)) a.finish();
+  assert.equal(t.route(), "/env/d1");
   assert.equal(t.doc.querySelectorAll("[data-t3plus-profile-next]").length, 0, "no copy left");
   assert.equal(live(t).length, 0, "every animation ended (none holds the list aside)");
   assert.equal(t.list.style.transform, "");
@@ -474,27 +706,23 @@ test("the copy survives bots being off (their clean-up), a route followed while 
   t.profiles.stop();
 });
 
-test("turning profiles off mid-switch drops it; a double-click on New makes one profile", async () => {
+test("turning profiles off discards a swipe preview and a double-click on New makes one profile", async () => {
   let on = true;
   const t = setup({ enabled: () => on });
   await t.profiles.start();
-  t.dot("work").click();
+  t.wheel(90);
   on = false;
   t.profiles.sync();
   assert.equal(t.copy(), null);
   assert.equal(t.list.style.transform, "");
-  await t.started();
   assert.equal(t.profiles.state.active, "main", "nothing saved");
   assert.equal(t.route(), "/env/a1", "and no thread opened");
   t.profiles.stop();
 
   const n = setup();
   await n.profiles.start();
-  const add = n.doc.querySelector(".t3plus-profile-add");
-  add.click();
-  add.click();
-  await n.started();
-  n.finish();
+  n.doc.querySelector(".t3plus-profile-add").click();
+  n.doc.querySelector(".t3plus-profile-add").dispatchEvent(new n.win.MouseEvent("click", { detail: 2, bubbles: true }));
   assert.deepEqual(n.profiles.state.list.map((p) => p.name), ["Main", "Work", "3"]);
   n.profiles.stop();
 });
@@ -516,9 +744,11 @@ test("fingers back on the pad while the list springs back: it carries on from wh
     assert.notEqual(el, t.list, "where the list is comes from its animation, not a style read");
     return computed.call(t.win, el, ...rest);
   };
-  t.wheel(6);
+  // 8 px: the most a gesture moves before its way is decided (sideways or up and down).
+  t.wheel(4);
+  t.wheel(4);
   t.win.getComputedStyle = computed;
-  assert.equal(t.list.style.transform, "translate3d(-18px, 0px, 0)", "from where it was on screen, not from the start or the last drag");
+  assert.equal(t.list.style.transform, "translate3d(-20px, 0px, 0)", "from where it was on screen, not from the start or the last drag");
   assert.equal(live(t).length, 0, "the spring-back stopped");
   await clock.advance(170);
   t.finish();
@@ -534,11 +764,9 @@ test("a switch made from the keyboard on the dots keeps the focus there when T3 
   const work = t.dot("work");
   work.focus();
   work.click(); // Enter or Space on a focused button: a click with detail 0
-  await t.started();
   composer.focus(); // T3 opening the thread
   await t.clock.frames(2);
   assert.equal(t.doc.activeElement, work, "back on the dot");
-  t.finish();
   composer.dispatchEvent(new t.win.MouseEvent("pointerdown", { bubbles: true }));
   composer.focus(); // then a click in the composer, on purpose
   await t.clock.frames(2);
@@ -546,11 +774,9 @@ test("a switch made from the keyboard on the dots keeps the focus there when T3 
 
   const main = t.dot("main");
   main.dispatchEvent(new t.win.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
-  await t.started();
   composer.focus();
   await t.clock.frames(2);
   assert.equal(t.doc.activeElement, composer, "a mouse click leaves the focus to T3");
-  t.finish();
   t.profiles.stop();
 });
 
@@ -558,13 +784,10 @@ test("quick switches one after another (Work, Main, an empty one) end on the las
   const t = setup({ rows: ROWS4, stored: { ...FOUR, list: [...FOUR.list, { id: "e", name: "Empty" }] } });
   await t.profiles.start();
   t.dot("work").click();
-  await t.started(); // Work's thread opens
   assert.equal(t.route(), "/env/b1");
-  t.dot("main").click(); // lands Work; Main slides, its thread not asked for yet
-  t.dot("e").click(); // lands Main without it; Empty has no thread to open
+  t.dot("main").click();
+  t.dot("e").click(); // Empty has no thread to open
   for (let i = 0; i < 3; i += 1) {
-    await t.started();
-    for (const a of live(t)) a.finish();
     await t.clock.advance(5);
     t.profiles.sync();
   }
@@ -575,13 +798,10 @@ test("quick switches one after another (Work, Main, an empty one) end on the las
   t.profiles.stop();
 });
 
-
 test("momentum T3 held back for longer than the pause (no frames painted) still moves nothing", async () => {
   const t = setup({ rows: ROWS4, stored: FOUR });
   await t.profiles.start();
   for (let i = 0; i < 40; i += 1) t.wheel(8);
-  await t.started();
-  t.finish();
   t.clock.stall(350); // the main thread held (T3 drawing a thread): no frames
   for (const dx of [40, 12, 6]) t.wheel(dx); // all at once, after the stall
   assert.equal(t.copy(), null);
@@ -598,8 +818,6 @@ test("a switch made before a swipe's direction is known uses the swipe up: no sl
     act(t);
     for (let i = 0; i < 8; i += 1) t.wheel(6);
     await t.clock.advance(300);
-    await t.started();
-    for (const a of live(t)) a.finish();
     assert.equal(t.copy(), null);
     assert.equal(t.list.style.transform, "");
     assert.equal(t.doc.querySelector("[data-t3plus-profile-sliding]"), null);
@@ -629,25 +847,33 @@ test("a finger slowing down past half way is still on the pad: going back cancel
   t.profiles.stop();
 });
 
-test("a key switch while another slides goes the right way; quick switches from a pinned thread remember no wrong thread", async () => {
+test("a shortcut supersedes a swipe and rapid switches never remember a pinned thread for the wrong profile", async () => {
   const t = setup({ rows: ROWS4, stored: FOUR });
   await t.profiles.start();
-  t.dot("c").click();
-  t.key(2); // Work, left of C: it comes in from the left
-  const last = t.anims.filter((a) => a.el === t.list).at(-1);
-  assert.equal(last.keyframes.at(-1).transform, "translate3d(212px, 0px, 0)");
+  t.wheel(80);
+  t.key(3);
+  assert.equal(t.copy(), null);
+  assert.equal(t.route(), "/env/c1");
+  assert.equal(t.profiles.state.active, "c");
   t.profiles.stop();
 
   const p = setup({ rows: thread("env:pin", "shelf:pinned") + ROWS4, stored: FOUR, path: "/env/pin" });
   await p.profiles.start();
+  // T3 is slow to update the URL. The second click still sees Main's pinned thread.
+  const push = p.win.history.pushState.bind(p.win.history);
+  const requested = [];
+  p.win.history.pushState = (_, __, path) => requested.push(path);
   p.dot("work").click();
-  p.dot("c").click(); // Work landed before its thread opened
-  await p.started();
-  for (const a of live(p)) a.finish();
-  assert.equal(p.profiles.state.last?.work, undefined, "the pinned thread is not Work's");
+  p.dot("c").click();
+  assert.deepEqual(requested, ["/env/b1", "/env/c1"]);
+  assert.equal(p.profiles.state.last.main, "env:pin");
+  assert.equal(p.profiles.state.last.work, undefined);
+  p.win.history.pushState = push;
+  p.go("/env/b1");
+  assert.equal(p.profiles.state.active, "c", "late arrival ignored");
+  p.go("/env/c1");
   p.dot("work").click();
-  await p.started();
-  assert.equal(p.route(), "/env/b1", "Work opens its own thread");
+  assert.equal(p.route(), "/env/b1");
   p.profiles.stop();
 });
 
@@ -670,15 +896,14 @@ test("each profile keeps its place in the list with reduced motion too", async (
 test("the copy has the real list's shape (hidden rows as empty stand-ins), screenshot mode's text in it is never refreshed from T3's, and a save arriving mid-switch keeps the thread just noted", async () => {
   const t = setup({ rows: folder("p/b") + thread("env:b1", "folder:p/b") + ROWS.replace(folder("p/b") + thread("env:b1", "folder:p/b"), "") });
   await t.profiles.start();
-  t.dot("work").click();
+  t.wheel(90);
   const copy = t.copy();
   assert.equal(copy.children.length, t.list.children.length, "same rows, so :first-child and sibling styles match");
   const stubs = [...copy.children].filter((li) => li.hasAttribute("data-t3plus-profile-off"));
   assert.ok(stubs.length && stubs.every((li) => li.childElementCount === 0), "hidden ones are empty");
   // Another window (or this one's earlier save coming back) writes without Main's last thread.
   await t.storage.area.set({ [STORAGE_KEYS.profiles]: { ...TWO } });
-  await t.started();
-  t.finish();
+  t.wheel(0);
   assert.equal(t.profiles.state.active, "work");
   assert.equal(t.profiles.state.last?.main, "env:a1", "Main remembers a1");
   t.profiles.stop();
@@ -686,14 +911,13 @@ test("the copy has the real list's shape (hidden rows as empty stand-ins), scree
   let demo = true;
   const d = setup({ demo: () => demo });
   await d.profiles.start();
-  d.dot("work").click();
-  await d.started();
+  d.wheel(90);
   const real = d.list.querySelector('[data-sidebar-row="env:b1"]');
   real.setAttribute("aria-current", "page");
   real.querySelector("span").textContent = "Real title";
   d.profiles.sync();
   assert.equal(d.copy().textContent.includes("Real title"), false, "screenshot mode: not copied before it is covered");
-  d.finish();
+  d.wheel(0);
   d.profiles.stop();
 });
 
@@ -703,7 +927,6 @@ test("the focus kept on the dots after a keyboard switch gives way to a dialog T
   const work = t.dot("work");
   work.focus();
   work.click();
-  await t.started();
   const dialog = t.doc.createElement("div");
   dialog.setAttribute("role", "dialog");
   const ok = t.doc.createElement("button");
@@ -712,58 +935,37 @@ test("the focus kept on the dots after a keyboard switch gives way to a dialog T
   ok.focus();
   await t.clock.frames(4);
   assert.equal(t.doc.activeElement, ok);
-  t.finish();
   t.profiles.stop();
 });
 
-test("the thread swaps smoothly too: the chat fades out, stays hidden until T3 has drawn the new thread, then fades in", async () => {
-  const t = setup();
+test("reusing timeline rows never hides messages, even across quick switches with no frames", async () => {
+  const t = setup({ rows: ROWS4, stored: FOUR });
   await t.profiles.start();
   const canvas = t.doc.querySelector(".messages-timeline-scroll");
-  const onCanvas = () => t.anims.filter((a) => a.el === canvas);
+  const row = canvas.firstElementChild;
   t.dot("work").click();
-  const [out] = onCanvas();
-  assert.deepEqual(out?.keyframes.map((k) => k.opacity), [1, 0], "out, with the slide");
-  assert.equal(out.options.fill, "forwards", "and held hidden");
-  assert.equal(t.route(), "/env/a1", "T3 is asked for the thread only once the fade runs too");
-  await t.started();
   assert.equal(t.route(), "/env/b1");
-  await t.clock.frames(4);
-  assert.equal(onCanvas().length, 1, "still hidden: T3 has not drawn it yet");
-  const more = t.doc.createElement("div"); // the old thread still streaming
-  more.setAttribute("data-timeline-row-id", "a1-m2");
-  canvas.append(more);
-  await t.clock.frames(4);
-  assert.equal(onCanvas().length, 1, "more of the old thread is not the new one");
-  canvas.innerHTML = '<div data-timeline-row-id="b1-m1">b1</div>'; // T3 draws the thread
-  await t.clock.frames(4);
-  const [, inn] = onCanvas();
-  assert.deepEqual(inn?.keyframes.map((k) => k.opacity), [0, 1], "then in");
-  assert.ok(out.cancelled, "the hold is let go");
-  assert.equal(t.anims.some((a) => a.el.matches?.(".composer, [data-chat-canvas]")), false, "the composer is not faded (its glass)");
-  t.finish();
+  row.dataset.timelineRowId = "b1-m1"; // React kept the node
+  row.textContent = "b1";
+  t.key(3);
+  assert.equal(t.route(), "/env/c1");
+  row.dataset.timelineRowId = "c1-m1";
+  row.textContent = "c1";
+  await t.clock.advance(1500);
+  assert.equal(canvas.style.opacity, "");
+  assert.equal(t.anims.some((a) => a.el.closest("[data-chat-canvas]")), false);
+  assert.equal(t.route(), "/env/c1");
   t.profiles.stop();
-
-  const r = setup({ reduced: true });
-  await r.profiles.start();
-  r.dot("work").click();
-  assert.equal(r.anims.length, 0, "reduced motion: no fade");
-  r.profiles.stop();
 });
 
-test("a switch with no other thread to open does not fade the chat; one overtaken shows it again", async () => {
+test("a switch to an empty profile leaves the chat alone", async () => {
   const t = setup({ rows: ROWS4, stored: { ...FOUR, list: [...FOUR.list, { id: "e", name: "Empty" }] } });
   await t.profiles.start();
-  const canvas = t.doc.querySelector(".messages-timeline-scroll");
-  t.dot("e").click(); // no threads there
-  assert.equal(t.anims.filter((a) => a.el === canvas).length, 0);
-  await t.started();
-  for (const a of live(t)) a.finish();
-  t.dot("work").click(); // fades out...
-  t.dot("e").click(); // ...and is overtaken by a switch with nothing to open
-  await t.clock.frames(3);
-  const last = t.anims.filter((a) => a.el === canvas).at(-1);
-  assert.equal(last.keyframes.at(-1).opacity, 1, "faded back in");
+  t.dot("work").click();
+  t.dot("e").click();
+  assert.equal(t.route(), "/env/b1");
+  assert.equal(t.profiles.state.active, "e");
+  assert.equal(t.anims.length, 0);
   t.profiles.stop();
 });
 
@@ -783,7 +985,7 @@ test("the open profile's name sits beside the dots in its color, and T3's sky ta
   assert.equal(sky("mix"), "0", "and T3's own sky");
   assert.equal(root.hasAttribute("data-t3plus-sky-ready"), false, "no glide in from T3's sky on load");
   t.dot("work").click();
-  assert.equal(name.textContent, "Work", "named as soon as it slides in");
+  assert.equal(name.textContent, "Work", "named immediately");
   assert.equal(name.style.getPropertyValue("--t3plus-profile-color"), "#3b82f6", "the name in the dot's color");
   assert.ok(root.hasAttribute("data-t3plus-sky"));
   assert.equal(sky("turn"), "129.6", "the sky in its own pick: from the theme's 278° to orange's 47.6°, the short way round");
@@ -794,7 +996,6 @@ test("the open profile's name sits beside the dots in its color, and T3's sky ta
   t.doc.documentElement.setAttribute("data-theme-id", "ember"); // T3 switching theme
   t.profiles.sync();
   assert.equal(sky("turn"), "16.5", "measured from the theme's own sky");
-  t.finish();
   t.profiles.stop();
   assert.equal(root.hasAttribute("data-t3plus-sky"), false, "T3's sky as it was");
   assert.equal(sky("turn"), "");
@@ -878,7 +1079,7 @@ test("bad colors and icons are dropped; a custom color or a preset is kept", () 
   assert.equal(profileOf(twice, "p/x"), "b");
 });
 
-test("the app is told which profile is on screen (one sliding in counts), and that none is once profiles stop", async () => {
+test("the app is told which profile is on screen, and that none is once profiles stop", async () => {
   const shown = [];
   const deleted = [];
   const dom = createDom("/env/a1", `<div data-slot="sidebar-inner"><ul id="list">${ROWS}</ul><div data-slot="sidebar-footer"></div></div>`);
@@ -897,7 +1098,7 @@ test("the app is told which profile is on screen (one sliding in counts), and th
   assert.deepEqual(shown, ["main", "work", "main", null]);
 });
 
-test("profiles turned off mid-switch leave the chat visible", async () => {
+test("turning profiles off right after switching leaves the chat visible", async () => {
   let on = true;
   const t = setup({ enabled: () => on });
   await t.profiles.start();
@@ -906,8 +1107,8 @@ test("profiles turned off mid-switch leave the chat visible", async () => {
   on = false;
   t.profiles.sync();
   await t.clock.frames(3);
-  const last = t.anims.filter((a) => a.el === list).at(-1);
-  assert.equal(last.keyframes.at(-1).opacity, 1, "faded back in");
+  assert.equal(t.anims.some((a) => a.el === list), false);
+  assert.equal(t.doc.querySelector("[data-t3plus-profile-off]"), null);
   t.profiles.stop();
 });
 
@@ -940,7 +1141,6 @@ test("a backup import keeps profiles' icons and colors, and drops anything that 
   t.profiles.switchTo("w");
   assert.equal(t.doc.querySelector(".t3plus-profiles-name b"), null);
   assert.equal(t.doc.querySelector(".t3plus-profiles-name").textContent, "<b>Work</b>");
-  t.finish();
   t.profiles.stop();
 });
 
@@ -980,7 +1180,6 @@ test("the sky's own hue is read as resolved, also where a theme mixes it", async
   await t.profiles.start();
   t.profiles.switchTo("work");
   assert.equal(lookValue(t.doc, LOOK.sky, "--t3plus-sky-turn"), "103.6", "from 304° to orange's 47.6°");
-  t.finish();
   t.profiles.stop();
 });
 
@@ -1164,7 +1363,6 @@ test("the sky's values sit on T3's sky (one T3 mounts anew has them from its fir
   old.replaceWith(fresh); // T3 re-renders its sky
   assert.ok(fresh.matches(LOOK.sky), "the rule names the new one too");
   assert.equal(t.doc.documentElement.getAttribute("style"), null);
-  t.finish();
   t.profiles.stop();
 
   const bare = setup({ stored: { ...TWO, list: [{ id: "main", name: "Main" }, { id: "work", name: "Work", sky: "orange" }] } });
@@ -1172,7 +1370,6 @@ test("the sky's values sit on T3's sky (one T3 mounts anew has them from its fir
   await bare.profiles.start();
   bare.dot("work").click();
   assert.equal(bare.doc.documentElement.getAttribute("style"), null, "nothing on <html> (inherited by every element)");
-  bare.finish();
   bare.profiles.stop();
 });
 
@@ -1192,36 +1389,25 @@ test("a dot switch reads the list's place once, before its first write, and neit
   styled.length = 0;
   t.dot("work").click();
   assert.equal(reads.length, 1, "the list's place read once, before anything was written");
-  assert.equal(styled.filter((el) => el === canvas || el === t.list).length, 0, "the fade and the slide take where they are from their animations");
-  await t.started();
-  t.finish();
+  assert.equal(styled.filter((el) => el === canvas || el === t.list).length, 0, "no forced style read on a switch");
   assert.deepEqual(writes, [], "both lists at the top: no scrollTop written (even unchanged, a forced layout)");
   top = 40; // Work scrolled down; Main was left at the top
   t.dot("main").click();
-  await t.started();
-  t.finish();
   assert.deepEqual(writes, [0], "Main back at the top");
   t.profiles.stop();
 });
 
-test("a switch made mid-fade starts from where the running fade is, as its animation reports it", async () => {
+test("an external link switches the sidebar immediately without opening another thread", async () => {
   const t = setup({ rows: ROWS4, stored: FOUR });
   await t.profiles.start();
-  const canvas = t.doc.querySelector(".messages-timeline-scroll");
-  const onCanvas = () => t.anims.filter((a) => a.el === canvas);
-  t.dot("work").click();
-  const [out] = onCanvas();
-  out.progress = 0.6; // eased 60% of the way out: the chat at 0.4
-  t.dot("c").click();
-  const next = onCanvas().at(-1);
-  assert.notEqual(next, out);
-  assert.equal(next.keyframes[0].opacity, 0.4, "from 0.4, not snapped back to full");
-  assert.equal(next.options.duration, 36, "and only the rest of the way (90 ms for all of it)");
-  await t.started();
-  next.progress = 1;
-  t.doc.querySelector(".messages-timeline-scroll").innerHTML = '<div data-timeline-row-id="c1-m1">c1</div>'; // T3 draws C's thread
-  await t.clock.frames(4);
-  assert.deepEqual(onCanvas().at(-1).keyframes.map((k) => k.opacity), [0, 1], "back in from where the fade-out is");
+  const visits = [];
+  t.list.addEventListener("click", (event) => visits.push(event.target.dataset.sidebarRow));
+  t.go("/env/c1");
+  assert.equal(t.profiles.state.active, "c");
+  assert.equal(t.off(t.list, '[data-sidebar-row="env:c1"]'), false);
+  assert.deepEqual(visits, []);
+  assert.equal(t.copy(), null);
+  assert.equal(t.anims.length, 0);
   t.profiles.stop();
 });
 
@@ -1268,11 +1454,10 @@ test("the copy drops ids and references deep inside a row too", async () => {
   const deep = `<li data-thread-item="env:b2"><div role="button" tabindex="0" data-sidebar-row="env:b2" data-sidebar-parent="folder:p/b" aria-label="env:b2"><span><span id="deep" aria-controls="menu-1" aria-describedby="tip">b2</span></span></div></li>`;
   const t = setup({ rows: ROWS + deep });
   await t.profiles.start();
-  t.dot("work").click();
+  t.wheel(90);
   const copy = t.copy();
   assert.equal(copy.querySelectorAll("[id], [aria-controls], [aria-describedby], [tabindex], [data-sidebar-row], [data-thread-item]").length, 0);
   assert.equal(copy.querySelector('[data-sidebar-parent="folder:p/b"] span span').textContent, "b2", "the row itself copied as is");
-  t.finish();
   t.profiles.stop();
 });
 
@@ -1280,23 +1465,21 @@ test("a row T3 nests under another thread (a fork) slides in with that thread's 
   const t = setup({ rows: ROWS + thread("env:b1fork", "env:b1") });
   await t.profiles.start();
   const fork = () => t.copy().children[t.list.children.length - 1]; // its place in the copy
-  t.dot("work").click();
+  t.wheel(90);
   assert.equal(fork().hasAttribute("data-t3plus-profile-off"), false, "Work's copy shows it");
   assert.equal(fork().textContent.includes("env:b1fork"), true);
-  await t.started();
-  t.finish();
-  t.dot("main").click();
+  t.wheel(0);
+  t.wheel(-90);
   assert.equal(fork().hasAttribute("data-t3plus-profile-off"), true, "Main's has a stand-in for it");
   assert.equal(fork().childElementCount, 0);
-  t.finish();
   t.profiles.stop();
 });
 
 test("a row shown in the copy that T3 or the app changes while it slides (its bot face for the profile's own look) is copied again", async () => {
   const t = setup();
   await t.profiles.start();
-  t.dot("work").click();
-  // The first check after the click draws Work's own bot look on its rows (the app's decoration).
+  t.wheel(90);
+  // The app decorates a row during the preview.
   const row = t.list.querySelector('[data-sidebar-row="env:b1"]');
   const face = t.doc.createElement("span");
   face.className = "t3plus-bot-avatar";
@@ -1307,7 +1490,6 @@ test("a row shown in the copy that T3 or the app changes while it slides (its bo
   face.setAttribute("data-t3plus-shape", "moon");
   t.profiles.sync();
   assert.equal(t.copy().querySelector('[aria-label="env:b1"] .t3plus-bot-avatar').getAttribute("data-t3plus-shape"), "moon");
-  t.finish();
   t.profiles.stop();
 });
 
@@ -1324,14 +1506,10 @@ test("a switch opens the profile's thread through T3's own row click, its row's 
     let popstates = 0;
     t.win.addEventListener("popstate", () => (popstates += 1));
     t.dot("work").click();
-    if (!reduced) await t.started();
-    assert.equal(clicks, 1, `T3's navigation (${reduced ? "at once" : "sliding"})`);
+    assert.equal(clicks, 1, "T3 gets the click immediately with either motion preference");
     assert.equal(popstates, 0, "not an address pushed past T3's router");
     assert.equal(t.route(), "/env/b1");
-    if (!reduced) {
-      assert.ok(row.closest("li").hasAttribute("inert"), "inert again until the switch lands");
-      t.finish();
-    }
+    assert.equal(row.closest("[inert]"), null, "the new profile is already interactive");
     t.profiles.stop();
   }
 });
@@ -1368,14 +1546,7 @@ test("a switch looks the sidebar up once a task, not a dozen times", async () =>
   t.doc.querySelector = counted(one);
   t.doc.querySelectorAll = counted(all);
   t.dot("work").click();
-  assert.ok(lookups <= 2, `the click: ${lookups}`);
-  await t.clock.advance(0);
-  lookups = 0;
-  await t.started();
-  assert.ok(lookups <= 2, `opening the thread: ${lookups}`);
-  lookups = 0;
-  t.finish();
-  assert.ok(lookups <= 2, `landing: ${lookups}`);
+  assert.ok(lookups <= 2, `opening the thread and switching the list: ${lookups}`);
   t.profiles.stop();
 });
 
@@ -1400,7 +1571,6 @@ test("a copy kept from earlier in a swipe shows what changed in its rows while t
   assert.equal(t.copy(), first);
   assert.equal(t.copy().querySelector('[aria-label="env:c1"]')?.getAttribute("aria-current"), "page");
   await clock.advance(170);
-  t.finish();
   t.profiles.stop();
 });
 
@@ -1408,10 +1578,10 @@ test("busy() while a switch slides, so other main-thread work (the glow warming)
   const t = setup();
   await t.profiles.start();
   assert.equal(t.profiles.busy(), false);
-  t.dot("work").click();
-  assert.ok(t.copy(), "the switch slides");
+  t.wheel(90);
+  assert.ok(t.copy(), "the swipe previews the next profile");
   assert.equal(t.profiles.busy(), true);
-  t.finish();
+  t.wheel(0);
   assert.equal(t.profiles.busy(), false, "landed");
   t.profiles.stop();
 });

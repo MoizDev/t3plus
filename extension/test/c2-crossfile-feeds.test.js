@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBotFeed } from "../src/botFeed.js";
 import { STORAGE_KEYS, T3PLUS } from "../src/config.js";
-import { createHomeFeed } from "../src/homeData.js";
+import { createHomeFeed, parseHomeFeedText } from "../src/homeData.js";
 import { createCachedFeed, feedsAnswered } from "../src/runtimeFetch.js";
 import { createApp, createDom, createFakeChromeStorage, settle } from "./helpers.js";
 
@@ -105,7 +105,7 @@ test("without a feed source the home cards are not mounted: no cards that wait f
 
 test("a home feed read back unchanged runs no check", async () => {
   const dom = createDom("/draft/abc", HERO);
-  const feed = { generatedAt: "x" };
+  const feed = parseHomeFeedText(homeText("2026-11-16T10:00:00Z"));
   let reads = 0;
   const { app } = createApp(dom, createFakeChromeStorage(), { homeFeed: { readCache: async () => feed, load: async () => ((reads += 1), feed) } });
   await app.start();

@@ -176,7 +176,8 @@ let rasterize = null;
 /**
  * How sheets are drawn into a picture: `fn(width, height, draw)` makes a canvas of that
  * size, calls draw(ctx) on its 2D context, and returns the picture as a data: URL (or
- * null when it cannot). Null (the default) keeps every sheet an SVG.
+ * null when it cannot). For multi-frame sheets it may return a promise for that URL.
+ * Null (the default) keeps every sheet an SVG.
  */
 export function setBlobRasterizer(fn) {
   rasterize = typeof fn === "function" ? fn : null;
@@ -253,7 +254,8 @@ function rasterSheet(name, body, glyph, poses, gap, tilt) {
       }
     });
   });
-  return typeof url === "string" && url.startsWith("data:image/") ? `url("${url}")` : null;
+  const css = (value) => typeof value === "string" && value.startsWith("data:image/") ? `url("${value}")` : null;
+  return url?.then ? url.then(css, () => null) : css(url);
 }
 
 /**
@@ -269,6 +271,12 @@ export function blobArt(fill, shape, mood = "awake", { still = false, vector = f
   const [ex, ey, gap, tilt] = B[name].eyes;
   const body = m.dark ? mix(fill, "#000000", 0.28) : m.dim ? mix(fill, "#808080", 0.22) : fill;
   const poses = framePoses(list, phase(`${fill}:${name}:${key}`, list.length), ex, ey);
-  const url = (!vector && rasterize && rasterSheet(name, body, m.eyes, poses, gap, tilt)) || svgSheet(name, body, m.eyes, poses, gap, tilt);
-  return { url, frames: poses.length, duration: still ? 0 : m.duration };
+  const sheet = !vector && rasterize && rasterSheet(name, body, m.eyes, poses, gap, tilt);
+  const svg = (frames) => svgSheet(name, body, m.eyes, frames, gap, tilt);
+  if (sheet?.then) {
+    // The exact first pose is enough for the initial paint. The full sheet
+    // replaces it when encoded, with the existing SVG fallback on failure.
+    return { url: svg([poses[0]]), ready: sheet.then((url) => url || svg(poses)), frames: poses.length, duration: m.duration };
+  }
+  return { url: sheet || svg(poses), frames: poses.length, duration: still ? 0 : m.duration };
 }
