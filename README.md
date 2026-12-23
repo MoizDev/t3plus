@@ -6,7 +6,7 @@ Pixel-art bots, profiles, a dithered glow and usage widgets for the T3 Code desk
 
 <img src="media/home.gif" alt="t3+ new-thread page: glow behind a glass composer, usage widgets, bots in the sidebar" width="100%">
 
-[Install](#install) · [Glow](#glow-and-glass) · [Sidebar](#sidebar) · [Usage](#usage) · [Settings](#settings) · [Walkthrough](#walkthrough)
+[Install](#install) · [Glow](#glow-and-glass) · [Sidebar](#sidebar) · [Usage](#usage) · [Progress](#progress) · [Settings](#settings) · [Walkthrough](#walkthrough)
 
 </div>
 
@@ -127,6 +127,21 @@ All data is read on your Mac, from T3's database, T3's local API and your Claude
 </td>
 </tr>
 </table>
+
+## Progress
+
+Long-running work the open thread is waiting on shows in a glass strip above its composer: a release script's steps, a build's percent, a test run's time, or the thread's subagents. Done turns green and leaves after a few seconds. A failure stays, with its reason, until you close it. Work that stops reporting goes gray.
+
+<img src="media/progress.png" alt="The progress strip above the composer: iOS release dry run, step 4 of 6, Archive" width="100%">
+
+Agents report work with `t3p`, a small helper in `~/.t3plus/t3p` with no dependencies. Put it on your PATH once: `ln -sf ~/.t3plus/t3p/t3p ~/.local/bin/t3p`.
+
+- `t3p run <id> --title "Release dry run" --steps steps.json -- ./release.sh` runs a command and follows it, through a pseudo-terminal so tools still draw their bars. It moves to a step when a line matches that step's pattern (`[{ "name": "Archive", "expectSec": 720, "match": "ARCHIVE" }]`) or on a `::t3p step Archive` line, and reads the command's own `62%` or `[34/120]`. Output and exit code pass through unchanged.
+- `t3p start`, `step`, `set`, `done` and `fail` report by hand, `t3p follow` reads a log file and `t3p watch` polls a status command.
+- Outside a T3 thread it reports nothing, so a script that uses it still runs anywhere.
+- For agents that prefer tools, `t3p/mcp-server.mjs` is an MCP server with `progress_start`, `progress_update` and `progress_finish`.
+
+Subagents need nothing: t3+ reads them from T3. Each task is one small file in `~/.t3plus/progress`.
 
 ## Settings
 
