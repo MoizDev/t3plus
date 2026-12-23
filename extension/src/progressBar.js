@@ -3,7 +3,7 @@ import { ditherOn } from "./ditherChart.js";
 import { layoutSegments } from "./progress.js";
 
 // The progress strip's bar: square cells on the same grid as the glow and the
-// usage charts (--t3plus-dither-cell, whole device pixels), three cells tall.
+// usage charts (the Dither size setting's cell, whole device pixels), three cells tall.
 // Done work is solid; the leading edge dissolves through the ordered Bayer
 // dither; an unknown length is a band with dithered tails that drifts along.
 // barCells() is the pure part (tested); createBarPainter() puts it on a canvas.
@@ -132,13 +132,13 @@ export function createBarPainter(doc, slot, canvas) {
 
   return {
     /** Paints the bar for this moment. Returns false when there is nothing to paint on yet. */
-    paint(bar, { still = false, now = 0 } = {}) {
+    /** `cell`: the backdrop's dither cell in CSS px (the Dither size setting); the default when not given. */
+    paint(bar, { still = false, now = 0, cell = null } = {}) {
       if (!canvas.isConnected || !win) return false;
       const width = slot.clientWidth;
       if (!width) return false;
       const dpr = win.devicePixelRatio || 1;
-      const raw = parseFloat(win.getComputedStyle(doc.documentElement).getPropertyValue("--t3plus-dither-cell"));
-      const cellCss = Number.isFinite(raw) && raw > 0 ? raw : DITHER_CELL_CSS.medium;
+      const cellCss = Number.isFinite(cell) && cell > 0 ? cell : DITHER_CELL_CSS.medium;
       const cellDev = Math.max(2, Math.round(cellCss * dpr)); // whole device px, the backdrop's rule
       const cols = Math.floor((width * dpr) / cellDev);
       if (cols < 4) return false;

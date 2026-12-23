@@ -23,7 +23,8 @@ import {
   timeLeftText,
   tooltipContent,
 } from "../src/progress.js";
-import { BAR_ROWS, CELL, barCells, barMoves } from "../src/progressBar.js";
+import { BAR_ROWS, CELL, barCells, barMoves, createBarPainter } from "../src/progressBar.js";
+import { LOOK, applyComposerTheme, lookValue } from "../src/composer.js";
 import { createProgressView } from "../src/progressView.js";
 import { createApp, createDom, settle } from "./helpers.js";
 
@@ -253,6 +254,29 @@ function viewSetup(t, { reduced = false } = {}) {
   };
   return { dom, doc, view, stack, overlay, sync, told, tick };
 }
+
+test("the bar is drawn in the glow's color (the look sheet gives the strip the accent) and in the Dither size's cells", () => {
+  const dom = createDom(`/env1/${THREAD}`, STACK);
+  const doc = dom.window.document;
+  applyComposerTheme(doc, { vars: { "--t3plus-accent": "#a855f7" }, mode: "glow", glass: true });
+  assert.equal(lookValue(doc, LOOK.progress, "--t3plus-accent"), "#a855f7");
+  applyComposerTheme(doc, { vars: { "--t3plus-accent": null }, mode: "glow", glass: true });
+  assert.equal(lookValue(doc, LOOK.progress, "--t3plus-accent"), "", "the T3 theme's color: --primary");
+  // Cells: whole device pixels of the cell it is given, three rows.
+  const slot = doc.createElement("div");
+  const canvas = doc.createElement("canvas");
+  slot.append(canvas);
+  doc.body.append(slot);
+  Object.defineProperty(slot, "clientWidth", { value: 400 });
+  Object.defineProperty(dom.window, "devicePixelRatio", { value: 2 });
+  const painter = createBarPainter(doc, slot, canvas);
+  const bar = { kind: "percent", state: "running", value: 0.5, segments: [] };
+  painter.paint(bar, { cell: 4 });
+  assert.equal(canvas.style.height, `${BAR_ROWS * 4}px`);
+  assert.equal(canvas.style.width, "400px");
+  painter.paint(bar, {});
+  assert.equal(canvas.style.height, `${BAR_ROWS * 2}px`, "no cell given: the default (medium)");
+});
 
 test("view: one task is the full form on the composer stack, with room taken from the overlay", (t) => {
   const { doc, view, stack, overlay, sync } = viewSetup(t);

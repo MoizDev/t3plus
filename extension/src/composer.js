@@ -25,6 +25,8 @@ export const LOOK = Object.freeze({
   editor: ".t3plus-profile-editor",
   /** T3's night sky at the top of the sidebar. */
   sky: T3_SELECTORS.skyBackdrop,
+  /** The progress strip: its bar is drawn in the glow's color. */
+  progress: ".t3plus-prog",
 });
 
 const looks = new WeakMap(); // document -> { sheet, style, rules: Map<selector, rule>, values: Map<selector, Map<name, value>> }
@@ -116,6 +118,7 @@ const THEME_LOOKS = [
   [LOOK.profilePreview, ["--t3plus-core", "--t3plus-halo", "--t3plus-fade"]],
   [LOOK.glass, ["--t3plus-glass-opacity", "--t3plus-glass-blur"]],
   [LOOK.cells, ["--t3plus-dither-cell"]],
+  [LOOK.progress, ["--t3plus-accent"]],
 ];
 // The dither tile every pixel surface layers in is the same in every look: on <html>.
 const TILE = "--t3plus-dither";

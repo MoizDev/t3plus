@@ -65,6 +65,7 @@ export function createProgressView({ doc, win = doc.defaultView, onEnded = () =>
   const held = new Map(); // key -> a finished subagent row, held as done
   let tasks = [];
   let mask = (kind, s) => s;
+  let cell = null; // the backdrop's dither cell in CSS px (the Dither size setting); null: the default
   let expanded = false;
   let mounted = null; // { stack, overlay }
   let basePad = null; // the overlay's own padding-top, before the strip's room
@@ -209,7 +210,7 @@ export function createProgressView({ doc, win = doc.defaultView, onEnded = () =>
 
   function paintRow(row, t) {
     tickBadge(row, t);
-    row.painter.paint(barFor(row, t), { still: still(), now: t });
+    row.painter.paint(barFor(row, t), { still: still(), now: t, cell });
   }
 
   function textRow(row, t) {
@@ -462,10 +463,12 @@ export function createProgressView({ doc, win = doc.defaultView, onEnded = () =>
      * Brings the strip in step: mounted on `stack` (T3's composer stack) with the
      * room taken from `overlay`, showing `tasks` (already the open thread's).
      * Without a stack (no thread, the new-thread page, turned off) it leaves.
-     * @param {{ stack: Element | null, overlay?: Element | null, threadId?: string | null, tasks: object[], solid?: boolean, muted?: boolean, mask?: Function }} o
+     * @param {{ stack: Element | null, overlay?: Element | null, threadId?: string | null, tasks: object[], solid?: boolean, muted?: boolean, mask?: Function, cell?: number | null }} o
+     *   cell: the backdrop's dither cell in CSS px (the Dither size setting), as the usage charts get it.
      */
-    sync({ stack, overlay = null, threadId: thread = null, tasks: next = [], solid = false, muted = false, mask: nextMask = null }) {
+    sync({ stack, overlay = null, threadId: thread = null, tasks: next = [], solid = false, muted = false, mask: nextMask = null, cell: nextCell = null }) {
       mask = nextMask ?? ((kind, s) => s);
+      cell = Number.isFinite(nextCell) && nextCell > 0 ? nextCell : null;
       tasks = next;
       if (thread !== threadId) {
         // Another thread: its own rows from scratch (a held subagent row stays with its thread).

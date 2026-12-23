@@ -1376,6 +1376,7 @@ export function createT3Plus(deps) {
       threadId,
       tasks,
       solid: !state.settings.glass.enabled,
+      cell: ditherCell(),
       muted: Boolean(stack && doc.querySelector(T3_SELECTORS.dictationPill)),
       mask: demoOn() ? progressMask : null,
     });
