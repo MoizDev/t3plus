@@ -265,6 +265,7 @@ test("the bar is drawn in the glow's color (the look sheet gives the strip the a
   // Cells: whole device pixels of the cell it is given, three rows.
   const slot = doc.createElement("div");
   const canvas = doc.createElement("canvas");
+  canvas.getContext = () => null; // jsdom has no 2D context; this checks the sizes, not the pixels
   slot.append(canvas);
   doc.body.append(slot);
   Object.defineProperty(slot, "clientWidth", { value: 400 });
@@ -433,6 +434,43 @@ test("app: the strip shows in a thread with a docked composer, not on the new-th
   }
   assert.equal(doc.getElementById(T3PLUS.progressId), null);
   assert.equal(doc.querySelector("[data-chat-composer-overlay]").style.getPropertyValue("padding-top"), "");
+});
+
+test("app: a side chat gets its own strip above its own composer; its task is not shown twice", async () => {
+  const CHILD = "thread:delegated-task:command%3Amcp%3Aabc%3Adelegate-task%3A87929d43";
+  const side = `<aside><div data-side-chat-pane="${CHILD}">${STACK}</div></aside>`;
+  const dom = createDom(`/env1/${THREAD}`, `<main><div data-workspace-area="conversation"></div>${STACK}</main>${side}`);
+  const doc = dom.window.document;
+  const own = task({ key: "11111111-own", title: "Open thread's own" });
+  const childs = task({ key: "22222222-child", title: "Side chat's", showIn: [CHILD, THREAD] });
+  const feed = text(own, childs, task({ key: "33333333-elsewhere", showIn: ["other-thread"] }));
+  const told = [];
+  dom.window.__t3plusTell = (what, data) => told.push([what, data]);
+  const { app } = createApp(dom, undefined, { progressFeed: { read: () => feed }, now: () => NOW });
+  const keys = (strip) => [...strip.querySelectorAll(".t3plus-prog-row")].map((r) => r.dataset.key);
+  const sideStrip = () => doc.querySelector(`[data-side-chat-pane] .t3plus-prog`);
+  try {
+    await app.start();
+    await settle();
+    app.watcher.flush();
+    const main = doc.getElementById(T3PLUS.progressId);
+    assert.equal(main.parentElement, doc.querySelector("main [data-chat-composer-stack]"), "the open thread's strip on its own composer");
+    assert.deepEqual(keys(main), ["11111111-own"], "the side chat's task is not repeated beside it");
+    assert.ok(sideStrip(), "the side chat has a strip");
+    assert.equal(sideStrip().parentElement, doc.querySelector("[data-side-chat-pane] [data-chat-composer-stack]"));
+    assert.notEqual(sideStrip().id, main.id, "ids stay unique");
+    assert.deepEqual(keys(sideStrip()), ["22222222-child"]);
+    assert.notEqual(doc.querySelector("[data-side-chat-pane] [data-chat-composer-overlay]").style.getPropertyValue("padding-top"), "", "room taken in the side chat");
+
+    // The side chat closes: its task comes back to the thread it belongs under.
+    doc.querySelector("aside").remove();
+    app.watcher.flush();
+    assert.equal(sideStrip(), null);
+    assert.deepEqual(keys(main).sort(), ["11111111-own", "22222222-child"]);
+  } finally {
+    app.stop();
+  }
+  assert.equal(doc.querySelector(".t3plus-prog"), null);
 });
 
 test("app: no strip without the desktop loader (the Chrome extension cannot read the files)", async () => {

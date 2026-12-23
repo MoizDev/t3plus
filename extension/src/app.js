@@ -1334,15 +1334,22 @@ export function createT3Plus(deps) {
   // thread's own subagents (from the bot feed). Desktop only: the Chrome
   // extension cannot read the files.
   const progressOn = () => Boolean(deps.progressFeed) && state.settings.progress.enabled;
-  const progress = createProgressView({
-    doc,
-    win,
-    now: wallNow,
-    // A finished task held its 4 seconds, or a failed or stale one was dismissed:
-    // the loader deletes its file (only one it listed itself).
-    onEnded: (key) => tellLoader("progress-dismiss", { key }),
-    onDismiss: (key) => tellLoader("progress-dismiss", { key }),
-  });
+  const makeProgressView = (suffix = "") =>
+    createProgressView({
+      doc,
+      win,
+      now: wallNow,
+      suffix,
+      // A finished task held its 4 seconds, or a failed or stale one was dismissed:
+      // the loader deletes its file (only one it listed itself).
+      onEnded: (key) => tellLoader("progress-dismiss", { key }),
+      onDismiss: (key) => tellLoader("progress-dismiss", { key }),
+    });
+  // The open thread's strip, and one per side chat beside it (thread id -> strip).
+  const progress = makeProgressView();
+  const sideProgress = new Map();
+  let sideProgressCount = 0;
+  const progressViews = () => [progress, ...sideProgress.values()];
   let subagentPoll = null;
   let subagentDue = null;
   function readProgress() {
@@ -1358,30 +1365,57 @@ export function createT3Plus(deps) {
     return true;
   }
   const progressMask = (kind, s) => demo.label(kind === "note" ? "botMessage" : kind === "step" ? "step" : "title", s);
+  // A docked composer's stack: never the new-thread page's (its hero is centered).
+  const progressStack = (overlay) => (overlay && !overlay.matches(T3_SELECTORS.heroOverlay) ? overlay.querySelector(T3_SELECTORS.composerStack) : null);
   function syncProgress() {
     const key = threadKeyFromPath(routePath());
-    const overlay = progressOn() && key ? doc.querySelector(T3_SELECTORS.composerOverlay) : null;
-    // Docked composers only: never on the new-thread page (its hero is centered).
-    const stack = overlay && !overlay.matches(T3_SELECTORS.heroOverlay) ? overlay.querySelector(T3_SELECTORS.composerStack) : null;
-    if (stack) readProgress();
+    const overlays = progressOn() && key ? [...doc.querySelectorAll(T3_SELECTORS.composerOverlay)] : [];
+    // The open thread's composer, and each side chat's (the pane names its thread).
+    const overlay = overlays.find((o) => !o.closest(T3_SELECTORS.sideChatPane)) ?? null;
+    const stack = progressStack(overlay);
+    const sides = new Map();
+    for (const o of overlays) {
+      const id = o.closest(T3_SELECTORS.sideChatPane)?.getAttribute("data-side-chat-pane");
+      const s = id && !sides.has(id) ? progressStack(o) : null;
+      if (s) sides.set(id, { overlay: o, stack: s });
+    }
+    if (stack || sides.size) readProgress();
     const threadId = key ? threadIdFromKey(key) : null;
+    const environmentId = key ? key.slice(0, key.length - threadId.length - 1) : "";
     const now = wallNow();
-    const tasks = stack ? tasksForThread(state.progressTasks, threadId) : [];
-    const subs = stack ? botSubagents(state.botFeed, key) : [];
-    const sub = stack ? subagentTask(subs, threadId, now) : null;
-    if (sub) tasks.push(sub);
-    progress.sync({
-      stack,
-      overlay,
-      threadId,
-      tasks,
-      solid: !state.settings.glass.enabled,
-      cell: ditherCell(),
-      muted: Boolean(stack && doc.querySelector(T3_SELECTORS.dictationPill)),
-      mask: demoOn() ? progressMask : null,
-    });
+    const starts = [];
+    let subRow = false;
+    const syncOne = (view, at, id, rowKey, skip) => {
+      const tasks = at ? tasksForThread(state.progressTasks, id).filter((t) => !skip(t)) : [];
+      const subs = at ? botSubagents(state.botFeed, rowKey) : [];
+      const sub = at ? subagentTask(subs, id, now) : null;
+      if (sub) tasks.push(sub);
+      view.sync({
+        stack: at?.stack ?? null,
+        overlay: at?.overlay ?? null,
+        threadId: id,
+        tasks,
+        solid: !state.settings.glass.enabled,
+        cell: ditherCell(),
+        // T3's dictation pill owns that spot while it is up.
+        muted: Boolean(at?.overlay.querySelector(T3_SELECTORS.dictationPill)),
+        mask: demoOn() ? progressMask : null,
+      });
+      if (at && view.element.querySelector('.t3plus-prog-row[data-key^="subagents-"]')) subRow = true;
+      if (at && !sub) starts.push(...subs.filter((s) => s.status !== "completed").map((s) => Date.parse(s.startedAt ?? "")).filter(Number.isFinite));
+    };
+    // A side chat's own task shows above its own composer, not again in the thread beside it.
+    syncOne(progress, stack ? { overlay, stack } : null, threadId, key, (t) => t.showIn[0] !== threadId && sides.has(t.showIn[0]));
+    for (const [id, view] of sideProgress) {
+      if (sides.has(id)) continue;
+      view.destroy();
+      sideProgress.delete(id);
+    }
+    for (const [id, at] of sides) {
+      if (!sideProgress.has(id)) sideProgress.set(id, makeProgressView(`-side-${(sideProgressCount += 1)}`));
+      syncOne(sideProgress.get(id), at, id, `${environmentId}:${id}`, () => false);
+    }
     // While a subagent row is up, the bot feed is asked for every 5 s instead of every 60.
-    const subRow = Boolean(stack && progress.element.querySelector('.t3plus-prog-row[data-key^="subagents-"]'));
     if (subRow && subagentPoll === null) subagentPoll = win.setInterval(() => refreshBotFeed(), PROGRESS_LIMITS.subagentPollMs);
     else if (!subRow && subagentPoll !== null) {
       win.clearInterval(subagentPoll);
@@ -1390,11 +1424,8 @@ export function createT3Plus(deps) {
     // A subagent still short of the 20 s mark: look again when it reaches it.
     if (subagentDue !== null) win.clearTimeout(subagentDue);
     subagentDue = null;
-    if (stack && !sub) {
-      const starts = subs.filter((s) => s.status !== "completed").map((s) => Date.parse(s.startedAt ?? "")).filter(Number.isFinite);
-      const due = starts.length ? Math.min(...starts) + PROGRESS_LIMITS.subagentDelayMs - now : -1;
-      if (due > 0) subagentDue = win.setTimeout(() => watcher.schedule(), due + 50);
-    }
+    const due = starts.length ? Math.min(...starts) + PROGRESS_LIMITS.subagentDelayMs - now : -1;
+    if (due > 0) subagentDue = win.setTimeout(() => watcher.schedule(), due + 50);
   }
 
   // ---------- Layout changes ----------
@@ -2181,7 +2212,7 @@ export function createT3Plus(deps) {
   const localEdits = [T3_SELECTORS.composerEditor, T3_SELECTORS.terminalScreen, T3_SELECTORS.commandPaletteOpen, T3_SELECTORS.modelPickerOpen].join(", ");
   const isNoise = (record) => {
     // The progress strip's own rows: it lays itself out and takes its room as it changes them.
-    if (progress.element.contains(record.target)) return true;
+    if (progressViews().some((v) => v.element.contains(record.target))) return true;
     // Screenshot mode covers message text too: from the records themselves once its first
     // pass has run (onRecords below), until then in a full check.
     if (state.settings.demo.enabled && !demo.active) return false;
@@ -2545,7 +2576,8 @@ export function createT3Plus(deps) {
       settingsNav.element.remove();
       home.element.remove();
       home.destroy();
-      progress.destroy();
+      for (const view of progressViews()) view.destroy();
+      sideProgress.clear();
       if (subagentPoll !== null) win.clearInterval(subagentPoll);
       if (subagentDue !== null) win.clearTimeout(subagentDue);
       subagentPoll = null;

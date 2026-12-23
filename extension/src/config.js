@@ -66,6 +66,8 @@ export const T3_SELECTORS = Object.freeze({
   composerLane: '[data-chat-composer-overlay="true"] > .chat-composer-lane',
   /** T3's dictation pill, hung above the composer stack while dictating (the progress strip makes way). */
   dictationPill: "[data-chat-composer-dictation-pill]",
+  /** A side chat beside the open thread (ChatView's side thread pane): its own thread, by id, with its own composer. */
+  sideChatPane: "[data-side-chat-pane]",
   /** The chat canvas: holds the timeline and the composer lane; T3 keeps the lane's room (--chat-lane-inset-end) on it. */
   chatCanvas: "[data-chat-canvas]",
   /** The title of a note T3 shows over the chat ("Codex is not signed in on <machine>"). Only

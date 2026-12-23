@@ -49,9 +49,10 @@ const attr = (el, name, value) => {
  *   frozen?: boolean,                paint one moment and run no timers (the harness's screenshots)
  * }} o
  */
-export function createProgressView({ doc, win = doc.defaultView, onEnded = () => {}, onDismiss = () => {}, now = () => Date.now(), reducedMotion = null, frozen = false }) {
+export function createProgressView({ doc, win = doc.defaultView, onEnded = () => {}, onDismiss = () => {}, now = () => Date.now(), reducedMotion = null, frozen = false, suffix = "" }) {
   const h = createBuilder(doc);
-  const element = h("div", { id: T3PLUS.progressId, class: "t3plus-prog", role: "group", "aria-label": "Background work", [T3PLUS.ownedAttr]: true });
+  // suffix: a side chat's strip ("-side-2"), so its ids differ from the open thread's.
+  const element = h("div", { id: `${T3PLUS.progressId}${suffix}`, class: "t3plus-prog", role: "group", "aria-label": "Background work", [T3PLUS.ownedAttr]: true });
   // The rows and their "2 more", in one list: compact rows share its columns (a subgrid), so the
   // bars line up whatever each row holds (a close button, a longer count).
   const rowsEl = h("div", { class: "t3plus-prog-list" });
@@ -61,7 +62,7 @@ export function createProgressView({ doc, win = doc.defaultView, onEnded = () =>
     expanded = !expanded;
     render();
   });
-  const tip = createTooltip(doc, "t3plus-prog-tip");
+  const tip = createTooltip(doc, `t3plus-prog-tip${suffix}`);
   const rows = new Map(); // key -> row
   const dismissed = new Map(); // key -> updatedAt dismissed at (a newer update shows again)
   const ended = new Map(); // key -> updatedAt of a done task that held and left
