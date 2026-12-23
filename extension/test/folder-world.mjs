@@ -209,13 +209,15 @@ async function world(t, { envDelay = 0, bundle: bundleOptions = {}, real = false
       const imports = [];
       if (probe) {
         writeFileSync(join(dir, "probe.mjs"), `import { createHook } from "node:async_hooks";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 const live = new Map();
 createHook({ init(id, type) { if (type !== "PROMISE") live.set(id, type); }, destroy(id) { live.delete(id); } }).enable();
 process.on("SIGUSR2", () => {
   const n = {};
   for (const type of live.values()) n[type] = (n[type] || 0) + 1;
-  writeFileSync(${JSON.stringify(join(dir, "probe.json"))}, JSON.stringify(n));
+  // Whole or not at all: the test reads it as soon as it is there.
+  writeFileSync(${JSON.stringify(join(dir, "probe.json.tmp"))}, JSON.stringify(n));
+  renameSync(${JSON.stringify(join(dir, "probe.json.tmp"))}, ${JSON.stringify(join(dir, "probe.json"))});
 });
 `);
         imports.push(join(dir, "probe.mjs"));
