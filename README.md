@@ -141,6 +141,17 @@ Agents report work with `t3p`, a small helper in `~/.t3plus/t3p` with no depende
 - Outside a T3 thread it reports nothing, so a script that uses it still runs anywhere.
 - For agents that prefer tools, `t3p/mcp-server.mjs` is an MCP server with `progress_start`, `progress_update` and `progress_finish`.
 
+Agents only use it when told to. Add a rule like this to your global agent instructions (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`), and give agents the MCP server in T3 Code's settings with the full path, `node /Users/you/.t3plus/t3p/mcp-server.mjs`:
+
+```md
+- When `t3p` is on the PATH and a shell command will likely take more than ~30 seconds
+  (builds, test suites, deploys, uploads, long scripts), run it as
+  `t3p run <short-id> --title "<what it is>" [--steps "A,B,C"] -- <command>` so it shows
+  above the thread's composer in T3 Code. Output and exit code pass through unchanged.
+- For work you track yourself rather than one command, use the progress MCP tools:
+  progress_start, progress_update, progress_finish.
+```
+
 Subagents need nothing: t3+ reads them from T3. Each task is one small file in `~/.t3plus/progress`.
 
 ## Settings
