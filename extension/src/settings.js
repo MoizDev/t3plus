@@ -45,6 +45,7 @@ const RULES = Object.freeze({
   home: { widgets: asBool },
   general: { profilesOnly: asBool },
   demo: { enabled: asBool },
+  progress: { enabled: asBool },
 });
 
 /** Every setting as "group.name" (composerGradient.accent, chat.bubble, ...). */
@@ -87,6 +88,7 @@ export function inUse(settings) {
     sidebar: { ...settings.sidebar, bots: false, profiles: true, settledSearch: false },
     chat: { ...settings.chat, bubble: "theme" },
     home: { ...settings.home, widgets: false },
+    progress: { ...settings.progress, enabled: false },
   };
 }
 

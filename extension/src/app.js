@@ -18,7 +18,7 @@ import {
 } from "./bots.js";
 import { LOOK, applyComposerTheme, dropLook, measureBackdropAnchor, setLook, syncBackdropHosts, syncComposerSurfaces } from "./composer.js";
 import { botFolders, botMetaText, botPreviewText, botSettled, botSubagents, threadIdFromKey, threadSpend } from "./botFeed.js";
-import { BOT_COLORS, BOT_FEED_POLL_MS, BOT_LIMITS, DEFAULT_BOT_MARKER, DOM_CHECK_THROTTLE_MS, HOME_FEED_POLL_MS, SAMPLE_IMAGE_LIGHT_PATH, SAMPLE_IMAGE_PATH, STORAGE_KEYS, T3_ATTRS, T3_CLASSES, T3_SELECTORS, T3PLUS, USAGE_ROUTE } from "./config.js";
+import { BOT_COLORS, BOT_FEED_POLL_MS, BOT_LIMITS, DEFAULT_BOT_MARKER, DOM_CHECK_THROTTLE_MS, HOME_FEED_POLL_MS, PROGRESS_LIMITS, SAMPLE_IMAGE_LIGHT_PATH, SAMPLE_IMAGE_PATH, STORAGE_KEYS, T3_ATTRS, T3_CLASSES, T3_SELECTORS, T3PLUS, USAGE_ROUTE } from "./config.js";
 import { createHomeView } from "./homeWidgets.js";
 import { createUsageDither } from "./usageDither.js";
 import { createDemoMode } from "./demoMode.js";
@@ -56,6 +56,8 @@ import {
 } from "./settingsScopes.js";
 import { createSettledSearch } from "./settledSearch.js";
 import { BOT_STATUS, STATUS_BOT_COLORS, STATUS_ICON, STATUS_WORDS, buildStatusModel, createStatusView, normalizeViewState } from "./statusView.js";
+import { parseProgressText, subagentTask, tasksForThread } from "./progress.js";
+import { createProgressView } from "./progressView.js";
 
 /** The settings groups Reset puts back: the appearance (background and glass). */
 const APPEARANCE_GROUPS = Object.freeze(["composerGradient", "glass"]);
@@ -82,6 +84,8 @@ const folderName = (row) => row.querySelector(T3_SELECTORS.folderTitle) ?? row;
  *   imageLimits?                           size caps for an uploaded image (the desktop build's are smaller)
  *   desktop?                               running in T3's desktop app (the loader), not the Chrome extension
  *   mirror?() -> stop,                     backup.js mirrorToSync, started with the app and stopped with it
+ *   progressFeed?: { read() -> string|null } the progress text the desktop loader hands over (desktop only)
+ *   now?() -> ms since the epoch            the wall clock (tests)
  *   isAlive?() -> boolean, throttleMs?,
  * }
  */
@@ -116,7 +120,11 @@ export function createT3Plus(deps) {
     bots: [],
     botFeed: null,
     homeFeed: null,
+    /** The loader's progress text as last read, and its tasks (progress.js). */
+    progressText: null,
+    progressTasks: [],
   };
+  const wallNow = deps.now ?? (() => Date.now());
   let objectUrl = null;
   let objectUrlFor = null;
   let warnedOrphans = false;
@@ -1320,6 +1328,74 @@ export function createT3Plus(deps) {
     if (homeFeedDue()) refreshHomeFeed();
   }
 
+  // ---------- Progress strip (above a thread's composer) ----------
+  // Long-running work the open thread waits on: tasks reported through files
+  // (the desktop loader hands them over as window.__t3plusFeeds.progress) and the
+  // thread's own subagents (from the bot feed). Desktop only: the Chrome
+  // extension cannot read the files.
+  const progressOn = () => Boolean(deps.progressFeed) && state.settings.progress.enabled;
+  const progress = createProgressView({
+    doc,
+    win,
+    now: wallNow,
+    // A finished task held its 4 seconds, or a failed or stale one was dismissed:
+    // the loader deletes its file (only one it listed itself).
+    onEnded: (key) => tellLoader("progress-dismiss", { key }),
+    onDismiss: (key) => tellLoader("progress-dismiss", { key }),
+  });
+  let subagentPoll = null;
+  let subagentDue = null;
+  function readProgress() {
+    let text = null;
+    try {
+      text = deps.progressFeed?.read() ?? null;
+    } catch {
+      text = null;
+    }
+    if (text === state.progressText) return false;
+    state.progressText = text;
+    state.progressTasks = parseProgressText(text);
+    return true;
+  }
+  const progressMask = (kind, s) => demo.label(kind === "note" ? "botMessage" : kind === "step" ? "step" : "title", s);
+  function syncProgress() {
+    const key = threadKeyFromPath(routePath());
+    const overlay = progressOn() && key ? doc.querySelector(T3_SELECTORS.composerOverlay) : null;
+    // Docked composers only: never on the new-thread page (its hero is centered).
+    const stack = overlay && !overlay.matches(T3_SELECTORS.heroOverlay) ? overlay.querySelector(T3_SELECTORS.composerStack) : null;
+    if (stack) readProgress();
+    const threadId = key ? threadIdFromKey(key) : null;
+    const now = wallNow();
+    const tasks = stack ? tasksForThread(state.progressTasks, threadId) : [];
+    const subs = stack ? botSubagents(state.botFeed, key) : [];
+    const sub = stack ? subagentTask(subs, threadId, now) : null;
+    if (sub) tasks.push(sub);
+    progress.sync({
+      stack,
+      overlay,
+      threadId,
+      tasks,
+      solid: !state.settings.glass.enabled,
+      muted: Boolean(stack && doc.querySelector(T3_SELECTORS.dictationPill)),
+      mask: demoOn() ? progressMask : null,
+    });
+    // While a subagent row is up, the bot feed is asked for every 5 s instead of every 60.
+    const subRow = Boolean(stack && progress.element.querySelector('.t3plus-prog-row[data-key^="subagents-"]'));
+    if (subRow && subagentPoll === null) subagentPoll = win.setInterval(() => refreshBotFeed(), PROGRESS_LIMITS.subagentPollMs);
+    else if (!subRow && subagentPoll !== null) {
+      win.clearInterval(subagentPoll);
+      subagentPoll = null;
+    }
+    // A subagent still short of the 20 s mark: look again when it reaches it.
+    if (subagentDue !== null) win.clearTimeout(subagentDue);
+    subagentDue = null;
+    if (stack && !sub) {
+      const starts = subs.filter((s) => s.status !== "completed").map((s) => Date.parse(s.startedAt ?? "")).filter(Number.isFinite);
+      const due = starts.length ? Math.min(...starts) + PROGRESS_LIMITS.subagentDelayMs - now : -1;
+      if (due > 0) subagentDue = win.setTimeout(() => watcher.schedule(), due + 50);
+    }
+  }
+
   // ---------- Layout changes ----------
   // A pane or composer that changes size without a DOM change (the sidebar or a
   // panel opening, the terminal drawer, a window resize, the composer growing)
@@ -1704,6 +1780,7 @@ export function createT3Plus(deps) {
     // the glow is centered on where the composer ends up. Measured the other way
     // round, the glow kept the composer's old spot and sat too low behind the cards.
     timed("home", syncHome);
+    timed("progress", syncProgress);
     timed("dither", () => syncDither(measure));
     timed("details", syncThreadDetails);
     // T3's chart is on its Usage page only: looked for there (and dropped once it is gone).
@@ -1937,6 +2014,7 @@ export function createT3Plus(deps) {
     setDemo: (on) => persist((s) => ({ ...s, demo: { ...s.demo, enabled: on } })),
     // Profiles only turns profiles on (they are what it keeps).
     setProfilesOnly: (on) => persist((s) => ({ ...s, general: { ...s.general, profilesOnly: on }, sidebar: on ? { ...s.sidebar, profiles: true } : s.sidebar })),
+    setProgress: (on) => persist((s) => ({ ...s, progress: { ...s.progress, enabled: on } })),
     async chooseImage(file) {
       state.message = "Preparing image…";
       render();
@@ -2101,6 +2179,8 @@ export function createT3Plus(deps) {
   const owned = (node) => node.nodeType === 1 && node.hasAttribute(T3PLUS.ownedAttr);
   const localEdits = [T3_SELECTORS.composerEditor, T3_SELECTORS.terminalScreen, T3_SELECTORS.commandPaletteOpen, T3_SELECTORS.modelPickerOpen].join(", ");
   const isNoise = (record) => {
+    // The progress strip's own rows: it lays itself out and takes its room as it changes them.
+    if (progress.element.contains(record.target)) return true;
     // Screenshot mode covers message text too: from the records themselves once its first
     // pass has run (onRecords below), until then in a full check.
     if (state.settings.demo.enabled && !demo.active) return false;
@@ -2184,11 +2264,12 @@ export function createT3Plus(deps) {
   }
   /** Something on screen reads the bot feed: bot rows, or the open thread's spend in its details. */
   // (On t3+'s Settings page, its list of bots: whether each is settled, for its filter.)
-  const botFeedWanted = () => state.bots.length > 0 || detailsPool.element.isConnected || Boolean(builtPanel?.element.isConnected);
+  const botFeedWanted = () => state.bots.length > 0 || detailsPool.element.isConnected || Boolean(builtPanel?.element.isConnected) || (progressOn() && threadKeyFromPath(routePath()) !== null);
   let botLoading = false;
   let botAgain = false;
   async function refreshBotFeed() {
-    if (!deps.botFeed || stopped || (!state.settings.sidebar.bots && !detailsPool.element.isConnected)) return;
+    // The open thread's subagents (the progress strip) come from the same feed, bots or not.
+    if (!deps.botFeed || stopped || (!state.settings.sidebar.bots && !detailsPool.element.isConnected && !progressOn())) return;
     // One read at a time, like the home feed: overlapping reads (a state change, the
     // poll, new files from the loader) could land out of order.
     if (botLoading) {
@@ -2299,6 +2380,8 @@ export function createT3Plus(deps) {
     feedsUpdated(kinds = null) {
       if (stopped) return;
       const handed = (kind) => !Array.isArray(kinds) || kinds.includes(kind);
+      // New progress text: the strip follows in the next check.
+      if (handed("progress") && readProgress()) watcher.schedule();
       if (handed("bots") && botFeedWanted()) refreshBotFeed();
       if (handed("home") && (findHero() || detailsPool.element.isConnected)) refreshHomeFeed();
       if (handed("threads") && state.view.view === "status" && deps.threadsFeed && !threadsLoading) refreshThreadsFeed();
@@ -2461,6 +2544,11 @@ export function createT3Plus(deps) {
       settingsNav.element.remove();
       home.element.remove();
       home.destroy();
+      progress.destroy();
+      if (subagentPoll !== null) win.clearInterval(subagentPoll);
+      if (subagentDue !== null) win.clearTimeout(subagentDue);
+      subagentPoll = null;
+      subagentDue = null;
       detailsPool.element.remove();
       detailsPool.destroy();
       usageDither.clear();

@@ -4251,3 +4251,289 @@ html[data-t3plus-jump-hints] [data-jump-hint]:not(.t3plus-jump-hint) {
     outline: 1px solid Highlight;
   }
 }
+
+/* ---------- Progress strip (progressView.js) ----------
+   One glass card hung on T3's composer stack, exactly as wide as the composer,
+   the way T3's own dictation pill hangs (absolute, bottom-full). Tokens are
+   T3's own (--card, --border, --foreground, --muted-foreground, --primary,
+   --success, --warning, --destructive) and t3+'s accent. */
+.t3plus-prog {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.5rem);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: clip;
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-radius: 0.75rem;
+  /* The home widgets' glass (.t3plus-w). */
+  background-color: color-mix(in srgb, var(--card, #111) 74%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(14px) saturate(1.3);
+  color: var(--foreground);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  pointer-events: auto;
+  /* The rows adapt to the strip's own width, not the window's (the details card narrows the composer). */
+  container-type: inline-size;
+  /* Appear and leave: opacity and a 4px rise, t3+'s ease. */
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    translate 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t3plus-prog[data-leaving],
+.t3plus-prog[data-entering] {
+  opacity: 0;
+  translate: 0 0.25rem;
+}
+/* T3's dictation pill owns this spot while it is up. */
+.t3plus-prog[data-muted] {
+  opacity: 0;
+  pointer-events: none;
+}
+/* Glass off (Settings, or the system asks for less transparency): a plain card. */
+.t3plus-prog[data-solid] {
+  background-color: var(--card, #111);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .t3plus-prog {
+    background-color: var(--card, #111);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .t3plus-prog {
+    background-color: var(--card, #111);
+  }
+}
+/* "2 more" opened: the list grows in place, then scrolls. */
+.t3plus-prog[data-expanded] {
+  max-height: 9rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* One task. Full form (the only task): a text line, then the bar across. */
+.t3plus-prog-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "badge text meta close"
+    "bar   bar  bar  bar"
+    "note  note note note";
+  flex: none;
+  align-items: center;
+  column-gap: 0.5rem;
+  padding: 0.5rem 0.75rem 0.625rem;
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    translate 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t3plus-prog-row[data-leaving] {
+  opacity: 0;
+  translate: 0 0.25rem;
+}
+.t3plus-prog-row + .t3plus-prog-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+/* Compact form (two or more tasks): one line each, the bar inline. */
+.t3plus-prog[data-compact] .t3plus-prog-row {
+  grid-template-columns: auto minmax(0, 1fr) 7.5rem minmax(4.75rem, auto) auto;
+  grid-template-areas: "badge text bar meta close";
+  padding: 0.375rem 0.75rem;
+}
+.t3plus-prog[data-compact] .t3plus-prog-bar {
+  margin-top: 0;
+}
+.t3plus-prog[data-compact] .t3plus-prog-note {
+  display: none;
+}
+/* A narrow strip: compact rows drop the step name and shorten the bar, so the title keeps its room. */
+@container (max-width: 30rem) {
+  .t3plus-prog[data-compact] .t3plus-prog-row {
+    grid-template-columns: auto minmax(0, 1fr) 4.5rem minmax(4.75rem, auto) auto;
+  }
+  .t3plus-prog[data-compact] .t3plus-prog-step {
+    display: none;
+  }
+}
+
+/* The status badge: the sidebar bots' 9x10 pixel sprite (botArt.js botBadge), cells of 1.5px. */
+.t3plus-prog-badge {
+  grid-area: badge;
+  width: 0.84375rem;
+  height: 0.9375rem;
+  background-image: var(--t3plus-prog-badge, none);
+  background-size: calc(var(--t3plus-prog-badge-frames, 1) * 100%) 100%;
+  background-position: var(--t3plus-badge-x, 0%) 0;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+}
+
+.t3plus-prog-text {
+  grid-area: text;
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+.t3plus-prog-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+/* What it is doing now: the step's name, or a short status. */
+.t3plus-prog-step {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+}
+.t3plus-prog-step:empty {
+  display: none;
+}
+.t3plus-prog-row[data-state="done"] .t3plus-prog-step {
+  color: var(--success-foreground, var(--success, #10b981));
+}
+.t3plus-prog-row[data-state="failed"] .t3plus-prog-step {
+  color: var(--destructive-foreground, var(--destructive, #ef4444));
+}
+/* T3's warning text color; where a theme has none, the home widgets' stale tone (.t3plus-w-stale). */
+.t3plus-prog-row[data-state="stale"] .t3plus-prog-step {
+  color: var(--warning-foreground, color-mix(in oklab, var(--warning, #d97706) 80%, var(--muted-foreground)));
+}
+
+.t3plus-prog-meta {
+  grid-area: meta;
+  justify-self: end;
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+
+/* Dismiss: only on rows that stay (failed, stale). */
+.t3plus-prog-close {
+  grid-area: close;
+  display: grid;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0 -0.1875rem 0 0;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.t3plus-prog-close:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+.t3plus-prog-close:focus-visible {
+  outline: 2px solid var(--contrast-ring, var(--ring, var(--primary)));
+  outline-offset: 1px;
+}
+.t3plus-prog-close svg {
+  width: 0.5625rem;
+  height: 0.5625rem;
+  shape-rendering: crispEdges;
+}
+
+/* The bar: a canvas of square cells on the dither grid (--t3plus-dither-cell),
+   three cells tall, sized in whole cells by progressBar.js. */
+.t3plus-prog-bar {
+  grid-area: bar;
+  display: block;
+  min-width: 0;
+  height: 0.375rem;
+  margin-top: 0.4375rem;
+}
+.t3plus-prog-bar > canvas {
+  display: block;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+/* One more line under a failed task: what the reporter said went wrong. */
+.t3plus-prog-note {
+  grid-area: note;
+  min-width: 0;
+  margin-top: 0.375rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+
+/* "2 more": the tasks past the third. */
+.t3plus-prog-more {
+  flex: none;
+  padding: 0.25rem 0.75rem 0.3125rem 2.09375rem;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.6875rem;
+  text-align: left;
+  cursor: pointer;
+}
+.t3plus-prog-more:hover {
+  color: var(--foreground);
+}
+.t3plus-prog-more:focus-visible {
+  outline: 2px solid var(--contrast-ring, var(--ring, var(--primary)));
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t3plus-prog,
+  .t3plus-prog-row {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .t3plus-prog {
+    border-color: CanvasText;
+    background: Canvas;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* The step list on hover (t3+'s tooltip): the running step reads in the
+   foreground color, steps still to come are muted, a failed task's note in mono. */
+.t3plus-tip-row[data-now] .t3plus-tip-name {
+  color: var(--foreground);
+}
+.t3plus-tip-row[data-todo] .t3plus-tip-value {
+  color: var(--muted-foreground);
+}
+.t3plus-tip-note {
+  margin-top: 0.375rem;
+  color: var(--muted-foreground);
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

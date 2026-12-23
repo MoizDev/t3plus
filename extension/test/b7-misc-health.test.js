@@ -120,10 +120,14 @@ test("health: a part missing past the grace period is reported with its feature;
   assert.deepEqual(health.check(), [], "missing, but within the grace period");
   t = GRACE_MS + 1;
   const problems = health.check();
-  assert.equal(problems.length, 1);
-  assert.equal(problems[0].feature, "Glow, glass composer and centering");
-  assert.deepEqual(problems[0].missing, ["composer card", "composer lane", "message list"]);
-  dom.window.document.body.innerHTML = `<div data-workspace-area="conversation"></div><div data-chat-composer-surface="true"></div><div data-chat-composer-overlay="true"><div class="chat-composer-lane"></div></div><div class="messages-timeline-scroll"></div>`;
+  assert.deepEqual(
+    problems.map((p) => [p.feature, p.missing]),
+    [
+      ["Glow, glass composer and centering", ["composer card", "composer lane", "message list"]],
+      ["Progress above the composer", ["composer overlay", "composer stack"]],
+    ],
+  );
+  dom.window.document.body.innerHTML = `<div data-workspace-area="conversation"></div><div data-chat-composer-overlay="true"><div class="chat-composer-lane"><div data-chat-composer-stack="true"><div data-chat-composer-surface="true"></div></div></div></div><div class="messages-timeline-scroll"></div>`;
   t += MIN_GAP_MS; // looked at no more often than this
   assert.deepEqual(health.check(), []);
   assert.equal(changes.length, 2, "told once when it broke, once when it recovered");
@@ -141,7 +145,7 @@ function reported(path, html) {
 }
 
 test("health: an empty thread (its placeholder, no list) reports nothing; a list missing beside messages still is", () => {
-  const composer = `<div data-chat-composer-surface="true"></div><div data-chat-composer-overlay="true"><div class="chat-composer-lane"></div></div>`;
+  const composer = `<div data-chat-composer-overlay="true"><div class="chat-composer-lane"><div data-chat-composer-stack="true"><div data-chat-composer-surface="true"></div></div></div></div>`;
   const empty = `<div data-workspace-area="conversation"><div class="flex h-full items-center justify-center"><p>Send a message to start the conversation.</p></div></div>${composer}`;
   assert.deepEqual(reported("/env1/thread1", empty), []);
   const renamed = `<div data-workspace-area="conversation"><div class="timeline-scroll"><div data-timeline-row-id="m1"></div></div></div>${composer}`;

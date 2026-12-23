@@ -182,8 +182,9 @@ const app = createT3Plus({
   ...(desktop ? { threadsFeed: createThreadsFeed({ fetchRemote }) } : {}),
   liftProfileColors: (profiles, scopes) => liftProfileColors(profiles, scopes, profileHex),
   imageStore: createImageStore(area, changed),
-  // The desktop build stores into T3's own localStorage (inject/page-stub.js).
-  ...(desktop ? { desktop: true, imageLimits: DESKTOP_IMAGE_LIMITS } : {}),
+  // The desktop build stores into T3's own localStorage (inject/page-stub.js), and
+  // reads the progress strip's tasks the loader hands over (inject/progress.js).
+  ...(desktop ? { desktop: true, imageLimits: DESKTOP_IMAGE_LIMITS, progressFeed: { read: () => window.__t3plusFeeds?.progress ?? null } } : {}),
   botStore: createBotStore(area, changed),
   ...feedDeps(),
   backdropRenderer: createBackdropRenderer({ win: window, doc: document }),

@@ -657,11 +657,12 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
   const subagentShapePick = picker("Subagent shape", (value) => actions.setSidebarFeature("subagentShape", value));
   const subagentColorPick = picker("Subagent color", (value) => actions.setSidebarFeature("subagentColor", value));
   const demoToggle = switchButton("Screenshot mode", (on) => actions.setDemo(on));
+  const progressToggle = switchButton("Progress above the composer", (on) => actions.setProgress?.(on));
   // What t3+ could not find in this T3 version (src/health.js).
   const healthText = h("p", { class: "t3plus-row-desc t3plus-health", role: "status", "aria-live": "polite" });
   const featuresCard = h("div", { class: "t3plus-card" }, [
     row({ title: "Status", extra: healthText }),
-    row({ title: "Profiles only", description: "Turns off everything else: background, glass, bots, usage widgets, bubble color, the Status view and the settled search. Your choices come back when you turn it off.", control: profilesOnlyToggle, shared: true }),
+    row({ title: "Profiles only", description: "Turns off everything else: background, glass, bots, usage widgets, bubble color, the Status view, the settled search and the progress strip. Your choices come back when you turn it off.", control: profilesOnlyToggle, shared: true }),
     row({ title: "Bot rows", description: "Bots get a face and show their latest message.", control: botsToggle, paths: ["sidebar.bots"] }),
     row({ title: "Every thread is a bot", description: `When off, only titles starting with ${DEFAULT_BOT_MARKER} are bots.`, control: botsDefaultToggle, paths: ["sidebar.botsDefault"] }),
     row({ title: "Profiles", description: "Switch with a dot, a two-finger swipe, or Ctrl+Shift+1–9. Right-click a dot to rename it.", control: profilesToggle, shared: true }),
@@ -675,6 +676,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
       paths: ["sidebar.subagentShape", "sidebar.subagentColor"],
     }),
     row({ title: "Usage widgets", description: "Usage and limits under the new-thread composer.", control: homeToggle, paths: ["home.widgets"] }),
+    row({ title: "Progress above the composer", description: "Long-running work the open thread is waiting on, above its composer.", control: progressToggle, paths: ["progress.enabled"] }),
     ...(desktop ? [row({ title: "Settled search", description: "Search every settled thread, by title, project or what was said, from under Settled in the sidebar.", control: settledSearchToggle, paths: ["sidebar.settledSearch"] })] : []),
   ]);
 
@@ -1400,7 +1402,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     const only = Boolean(settings.general?.profilesOnly);
     const drawn = inUse(settings);
     setAttr(profilesOnlyToggle, "aria-checked", String(only));
-    for (const el of [backgroundToggle, glassToggle, botsToggle, homeToggle, profilesToggle, settledSearchToggle]) if (el.disabled !== only) el.disabled = only;
+    for (const el of [backgroundToggle, glassToggle, botsToggle, homeToggle, profilesToggle, settledSearchToggle, progressToggle]) if (el.disabled !== only) el.disabled = only;
     setAttr(backgroundToggle, "aria-checked", String(drawn.composerGradient.enabled));
     for (const [value, input] of Object.entries(modeInputs)) input.checked = g.mode === value;
     setHidden(imageRow, g.mode !== "image");
@@ -1461,6 +1463,7 @@ export function createAppearancePanel(doc, actions, { desktop = false, version =
     for (const [value, input] of Object.entries(botStyleInputs)) input.checked = settings.sidebar.botStyle === value;
     drawStyleFaces();
     setAttr(homeToggle, "aria-checked", String(drawn.home.widgets));
+    setAttr(progressToggle, "aria-checked", String(drawn.progress.enabled));
     setAttr(settledSearchToggle, "aria-checked", String(drawn.sidebar.settledSearch));
     setAttr(statusColorsToggle, "aria-checked", String(settings.sidebar.statusColors));
     setAttr(statusBadgesToggle, "aria-checked", String(settings.sidebar.statusBadges));

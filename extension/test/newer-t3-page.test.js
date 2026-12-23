@@ -109,7 +109,7 @@ test("a T3 shown in another language reads as whole (health finds every part by 
   const thread = createDom(
     "/env1/a1",
     `<div data-workspace-area="conversation"><div class="messages-timeline-scroll"></div></div>
-     <div data-chat-composer-overlay="true" class="${DOCKED}"><div class="chat-composer-lane w-full"><div data-chat-composer-surface="true"></div></div></div>
+     <div data-chat-composer-overlay="true" class="${DOCKED}"><div class="chat-composer-lane w-full"><div data-chat-composer-stack="true"><div data-chat-composer-surface="true"></div></div></div></div>
      <aside data-thread-details-panel="inline"><div data-thread-details-card>
        <section aria-label="Nutzungslimits"><div><h3 id="thread-details-usage-heading" class="sr-only">Nutzungslimits</h3></div></section>
      </div></aside>`,

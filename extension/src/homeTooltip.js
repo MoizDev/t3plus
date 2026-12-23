@@ -15,10 +15,10 @@ export const TOOLTIP_ID = "t3plus-tip";
 const GAP = 6;
 const EDGE = 8;
 
-const sameRow = (a, b) => a === b || (Boolean(a) && Boolean(b) && a.name === b.name && a.value === b.value && a.color === b.color);
+const sameRow = (a, b) => a === b || (Boolean(a) && Boolean(b) && a.name === b.name && a.value === b.value && a.color === b.color && a.now === b.now && a.todo === b.todo);
 /** Whether two contents read the same (each pointer move over a point makes its content anew). */
 const sameContent = (a, b) =>
-  a === b || (a !== null && b !== null && a.label === b.label && sameRow(a.total, b.total) && (a.rows ?? []).length === (b.rows ?? []).length && (a.rows ?? []).every((row, i) => sameRow(row, b.rows[i])));
+  a === b || (a !== null && b !== null && a.label === b.label && a.note === b.note && sameRow(a.total, b.total) && (a.rows ?? []).length === (b.rows ?? []).length && (a.rows ?? []).every((row, i) => sameRow(row, b.rows[i])));
 
 /** `id`: each view gets its own tooltip element, so ids stay unique (the home cards and the details pool can both exist). */
 export function createTooltip(doc, id = TOOLTIP_ID) {
@@ -51,7 +51,9 @@ export function createTooltip(doc, id = TOOLTIP_ID) {
     element: el,
     /**
      * @param {{ x: number, top: number, bottom: number }} anchor  viewport coordinates
-     * @param {{ label: string, rows?: { name: string, value: string, color?: string }[], total?: { name: string, value: string } }} content
+     * @param {{ label: string, rows?: { name: string, value: string, color?: string, now?: boolean, todo?: boolean }[], total?: { name: string, value: string }, note?: string }} content
+     *   now / todo: the progress strip's running step (foreground) and steps still to come (muted).
+     *   note: one more line under the rest, in mono (a failed task's whole message).
      */
     show(anchor, content) {
       if (!el.isConnected) doc.body.append(el);
@@ -62,13 +64,14 @@ export function createTooltip(doc, id = TOOLTIP_ID) {
         const rows = (content.rows ?? [])
           .filter((r) => r && r.name != null && r.value != null && r.name !== "null" && r.value !== "null")
           .map((r) =>
-            h("div", { class: "t3plus-tip-row" }, [
+            h("div", { class: "t3plus-tip-row", "data-now": r.now === true, "data-todo": r.todo === true }, [
               h("span", { class: "t3plus-tip-name" }, [r.color ? h("span", { class: "t3plus-tip-swatch", style: `background:${r.color}` }) : null, r.name]),
               h("span", { class: "t3plus-tip-value", text: r.value }),
             ]));
         const total = content.total && content.total.name != null && content.total.value != null && content.total.name !== "null" && content.total.value !== "null" ? content.total : null;
         const children = [h("div", { class: "t3plus-tip-label", text: content.label }), ...rows];
         if (total) children.push(h("div", { class: "t3plus-tip-row t3plus-tip-total" }, [h("span", { class: "t3plus-tip-name", text: total.name }), h("span", { class: "t3plus-tip-value", text: total.value })]));
+        if (content.note) children.push(h("div", { class: "t3plus-tip-note", text: content.note }));
         el.replaceChildren(...children);
       }
       if (!open) {

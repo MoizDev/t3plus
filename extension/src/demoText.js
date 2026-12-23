@@ -262,7 +262,14 @@ export function projectInitials(name) {
   return (parts.length > 1 ? parts[0][0] + parts[1][0] : parts[0][0]).toUpperCase();
 }
 
-const POOLS = { project: PROJECTS, title: TITLES, branch: BRANCHES, machine: MACHINES, bot: BOTS, botMessage: BOT_MESSAGES, automation: AUTOMATIONS };
+/** Step names and short statuses of background work (the progress strip). */
+const STEPS = [
+  "Install dependencies", "Type check", "Run unit tests", "Build bundle", "Lint", "Generate docs", "Package app",
+  "Upload artifacts", "Run migrations", "Warm cache", "Compile assets", "Verify build", "Seed database", "Sync files",
+  "Index search", "Deploy preview", "Run e2e tests", "Sign app", "Optimize images", "Publish report",
+];
+
+const POOLS = { project: PROJECTS, title: TITLES, branch: BRANCHES, machine: MACHINES, bot: BOTS, botMessage: BOT_MESSAGES, automation: AUTOMATIONS, step: STEPS };
 
 /** Branch names that are generic and safe as they are. */
 const PLAIN_BRANCHES = new Set(["main", "master", "dev", "develop", "trunk", "staging", "production"]);

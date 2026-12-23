@@ -64,6 +64,8 @@ export const T3_SELECTORS = Object.freeze({
   /** The composer's lane: T3 pads its right side by --chat-lane-inset-end (room for the details card or a preview).
    *  The overlay's own child: newer builds give the class to other lanes too (an empty timeline's, side chats'). */
   composerLane: '[data-chat-composer-overlay="true"] > .chat-composer-lane',
+  /** T3's dictation pill, hung above the composer stack while dictating (the progress strip makes way). */
+  dictationPill: "[data-chat-composer-dictation-pill]",
   /** The chat canvas: holds the timeline and the composer lane; T3 keeps the lane's room (--chat-lane-inset-end) on it. */
   chatCanvas: "[data-chat-canvas]",
   /** The title of a note T3 shows over the chat ("Codex is not signed in on <machine>"). Only
@@ -381,6 +383,8 @@ export const T3PLUS = Object.freeze({
   widgetsAttr: "data-t3plus-widgets",
   /** On T3's composer overlay t3+ lays out as the new-thread hero (its measured padding). */
   heroAttr: "data-t3plus-hero",
+  /** The progress strip above a thread's composer (progressView.js). */
+  progressId: "t3plus-progress",
   /** On elements t3+ inserted into T3's DOM (bot avatars). */
   ownedAttr: "data-t3plus-owned",
   /** On a row of the sidebar's Status view (statusView.js): the thread it opens. */
@@ -458,6 +462,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   demo: Object.freeze({
     /** Screenshot mode: stand-in titles, projects and message text (demoMode.js). */
     enabled: false,
+  }),
+  progress: Object.freeze({
+    /** The strip above a thread's composer showing the long-running work it waits on (progressView.js). */
+    enabled: true,
   }),
 });
 
@@ -641,3 +649,26 @@ export const HOME_FEED_POLL_MS = 2 * 60 * 1000;
 
 /** Minimum gap between DOM checks triggered by mutations, in ms. */
 export const DOM_CHECK_THROTTLE_MS = 200;
+
+/** The progress strip (progress.js, progressView.js; the loader side is inject/progress.js). */
+export const PROGRESS_LIMITS = Object.freeze({
+  /** Largest text the loader may hand over, in characters. */
+  textChars: 256 * 1024,
+  /** Most tasks read, steps per task, and the lengths of the reporter's text. */
+  tasks: 32,
+  steps: 12,
+  title: 60,
+  stepName: 40,
+  detail: 60,
+  message: 160,
+  /** A subagent row shows once one of them has run this long, so quick lookups never flash a bar. */
+  subagentDelayMs: 20 * 1000,
+  /** Rows shown before the rest fold into "2 more". */
+  visibleRows: 3,
+  /** How long a finished task holds before it leaves. */
+  doneHoldMs: 4000,
+  /** The bot feed is asked for this often while a subagent row is on screen. */
+  subagentPollMs: 5000,
+  /** The shortest a step's segment gets, in cells. */
+  minSegmentCells: 8,
+});

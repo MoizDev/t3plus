@@ -53,6 +53,12 @@ export const HEALTH_CHECKS = Object.freeze([
     parts: { "conversation pane": T3_SELECTORS.conversationArea, "composer card": T3_SELECTORS.composerSurface, "composer lane": T3_SELECTORS.composerLane, "message list": `${T3_SELECTORS.messageList}, ${T3_SELECTORS.conversationArea}:not(:has(${T3_SELECTORS.timelineRow}))` },
   },
   {
+    id: "progress",
+    label: "Progress above the composer",
+    applies: (doc, r) => r.thread,
+    parts: { "composer overlay": T3_SELECTORS.composerOverlay, "composer stack": T3_SELECTORS.composerStack },
+  },
+  {
     id: "home",
     label: "New-thread page widgets",
     // Only while T3 shows the centered new-thread page (its headline hangs over the
