@@ -27,7 +27,7 @@ function makeHome(t) {
   db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT);
-    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, started_at TEXT, status TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, started_at TEXT, completed_at TEXT, status TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, requested_at TEXT);
     CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, favicon_path TEXT, project_icon_json TEXT, deleted_at TEXT);`);
@@ -37,7 +37,7 @@ function makeHome(t) {
     home,
     thread: (id, title, payload = {}) => insert("orchestration_v2_projection_threads", { thread_id: id, project_id: "p1", title, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", deleted_at: null, archived_at: null, payload_json: payload }),
     message: (thread, role, minute, text) => insert("orchestration_v2_projection_messages", { message_id: `m${(n += 1)}`, thread_id: thread, role, created_at: `2026-11-01T10:${String(minute).padStart(2, "0")}:00Z`, updated_at: null, payload_json: { text } }),
-    subagent: (thread, run, minute, status, title) => insert("orchestration_v2_projection_subagents", { subagent_id: `s${(n += 1)}`, thread_id: thread, run_id: run, started_at: `2026-11-01T10:${String(minute).padStart(2, "0")}:00Z`, status, payload_json: { title } }),
+    subagent: (thread, run, minute, status, title, completedAt = null) => insert("orchestration_v2_projection_subagents", { subagent_id: `s${(n += 1)}`, thread_id: thread, run_id: run, started_at: `2026-11-01T10:${String(minute).padStart(2, "0")}:00Z`, completed_at: completedAt, status, payload_json: { title } }),
     session: (thread, driver, nativeId) => insert("orchestration_v2_projection_provider_threads", { provider_thread_id: `pt${(n += 1)}`, thread_id: thread, payload_json: { nativeThreadRef: { driver, nativeId } } }),
     project: (id, root, more = {}) => insert("projection_projects", { project_id: id, workspace_root: root, deleted_at: null, ...more }),
     close: () => db.close(),
@@ -91,7 +91,7 @@ test("bots: the latest message with text, plain (identifiers kept), the running 
   f.message("b1", "assistant", 3, ""); // the newest: no text yet
   f.subagent("b1", "r1", 1, "completed", "Old run");
   f.subagent("b1", "r2", 4, "running", "Check *user_id* usage");
-  f.subagent("b1", "r2", 5, "completed", "Read config_file");
+  f.subagent("b1", "r2", 5, "completed", "Read config_file", "2026-11-01T10:07:30Z");
   f.session("b1", "claudeAgent", "native-1");
   f.close();
   mkdirSync(join(f.home, ".claude", "projects", "proj"), { recursive: true });
@@ -105,9 +105,28 @@ test("bots: the latest message with text, plain (identifiers kept), the running 
     at: "2026-11-01T10:02:00Z",
     model: "Opus 4.1",
     computer: "Test-mac",
-    subagents: [{ title: "Check user_id usage", status: "running" }, { title: "Read config_file", status: "completed" }],
+    // startedAt / endedAt: the progress strip's times.
+    subagents: [
+      { title: "Check user_id usage", status: "running", startedAt: "2026-11-01T10:04:00Z", endedAt: null },
+      { title: "Read config_file", status: "completed", startedAt: "2026-11-01T10:05:00Z", endedAt: "2026-11-01T10:07:30Z" },
+    ],
     spend: { usd: 0.0135, tokens: 3300 },
   });
+  await worker.call("dispose");
+});
+
+test("bots: a T3 whose subagents table has no completed_at still lists them, with no end time", async (t) => {
+  const f = makeHome(t);
+  f.thread("b1", "Old T3");
+  f.message("b1", "assistant", 1, "Working.");
+  f.subagent("b1", "r1", 2, "running", "Scan");
+  f.close();
+  const db = new DatabaseSync(join(f.home, "t3", "userdata", "statev2.sqlite"));
+  db.exec("ALTER TABLE orchestration_v2_projection_subagents DROP COLUMN completed_at");
+  db.close();
+  const worker = loadWorker(f.home);
+  await worker.call("bots", { ids: ["b1"] });
+  assert.deepEqual(botsFeed(f.home).b1.subagents, [{ title: "Scan", status: "running", startedAt: "2026-11-01T10:02:00Z", endedAt: null }]);
   await worker.call("dispose");
 });
 

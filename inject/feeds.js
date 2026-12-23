@@ -71,6 +71,8 @@ module.exports = function createFeeds({ home, log }) {
     publishHome: () => call("home", {}),
     setProjectColor: (threadId, color) => call("projectColor", { threadId, color }),
     searchSettled: (query) => call("searchSettled", { query }),
+    /** Root thread ids for the progress strip: { threadId: rootThreadId } (read-only on T3's database). */
+    roots: (ids) => call("roots", { ids }),
     config: { t3Home, t3Cli, timeZone },
     dispose() {
       disposed = true;

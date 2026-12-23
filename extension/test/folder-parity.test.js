@@ -149,7 +149,7 @@ test("parity: through either loader t3+ gets the same boot object, draws the sam
     t3Version: "0.1.16-nightly.20261208.5927",
     sampleUrl: svg("sample-spectrum.svg"),
     sampleLightUrl: svg("sample-spectrum-light.svg"),
-    feeds: { home: '{"generatedAt":"2026-12-08T00:00:00.000Z"}', threads: null },
+    feeds: { home: '{"generatedAt":"2026-12-08T00:00:00.000Z"}', threads: null, progress: '{"version":1,"tasks":[]}' },
     environment: { id: "env-test", label: "Test Mac", machine: "arm64" },
     update: { latest: "9.9.9", url: null },
     keybindings: [{ key: "mod+shift+]", command: "thread.next" }],

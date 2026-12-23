@@ -724,8 +724,8 @@ test("service: with no page connected it has no timers and nothing polling, only
   win.page.chrome.runtime.sendMessage({ url: "https://x/t3plus-threads.json" }, () => {});
   assert.ok(await until(() => win.page.__pushed.includes("threads"), 8000));
   const busy = await kinds();
-  // Its keybindings.json watched, not polled.
-  assert.ok(busy.timers > 0 && busy.polls === 0 && busy.watches === 2 && busy.workers === 1, JSON.stringify(busy));
+  // Its keybindings.json and the progress folder watched, not polled.
+  assert.ok(busy.timers > 0 && busy.polls === 0 && busy.watches === 3 && busy.workers === 1, JSON.stringify(busy));
   // The feeds' worker loaded node:sqlite without Node's warning on stderr (launchd's file).
   assert.equal(service.stderr, "");
   // Gone: a little later, all of that is gone too.

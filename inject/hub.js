@@ -5,7 +5,7 @@
 //   inject/service.mjs     from a process of its own, over a socket to t3+'s copy of T3's page (newer T3 builds)
 // Each hands the hub its pages, as { id, send(message) }: send() hands that page a message
 // for window.__t3plusReceive (inject/page-stub.js), one of
-//   { kind: "feeds", feeds }        new copies of these feeds
+//   { kind: "feeds", feeds }        new copies of these feeds (progress: the progress strip's tasks)
 //   { kind: "keybindings", rules }  the user's keybindings.json changed
 //   { kind: "update", info }        a newer t3+ is out
 //   { kind: "environment", env }    this machine as T3 names it, when it came late
@@ -13,6 +13,9 @@
 // and may return a promise. CommonJS: main-loader takes it with T3's own `require`.
 const fs = require("fs");
 const path = require("path");
+// The progress strip's tasks: loaded fresh with the hub (each loader loads hub.js anew).
+delete require.cache[require.resolve("./progress.js")];
+const { createProgress } = require("./progress.js");
 
 /** What goes into the page, all of it or nothing: the stand-in for the extension APIs and t3+'s build. */
 function readBundle(home) {
@@ -50,9 +53,30 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
     // under that, so each ask gets a fresh copy (timers run a little early or late).
     threads: { file: "feeds/t3plus-threads.json", maxAge: 1800 },
   };
-  const feeds = () => ({ home: read(FEEDS.home.file), bots: read(FEEDS.bots.file), threads: read(FEEDS.threads.file) });
+  const feeds = () => ({ home: read(FEEDS.home.file), bots: read(FEEDS.bots.file), threads: read(FEEDS.threads.file), progress: progress.text() });
   const data = createFeeds({ home, log });
   undo.push(() => data.dispose());
+  // The progress strip's tasks (inject/progress.js): pushed, not asked for. A reporter's file
+  // write reaches the pages within the folder watch's debounce. Its liveness check runs only
+  // while a task is running and a window is in use (a page whose loader cannot tell yet counts).
+  const pushedProgress = new Map(); // page id -> progress text handed to that page
+  const progress = createProgress({
+    home,
+    log,
+    roots: (ids) => data.roots(ids),
+    onChange: () => pushFeeds(),
+    inUse: () => pages().some((page) => {
+      try {
+        const shown = inUse(page.id);
+        return shown === true || Boolean(shown && typeof shown.then === "function");
+      } catch {
+        return false;
+      }
+    }),
+  });
+  undo.push(() => progress.dispose());
+  // Read once now, so a page injected next shows running work at once (boot.feeds carries it).
+  progress.start();
   let botIds = [];
   const pushed = new Map(); // `${page id}:${kind}` -> mtime handed to that page
   const running = new Set();
@@ -91,6 +115,13 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
         feed.text ??= read(feed.file);
         changed[feed.kind] = feed.text;
         pushed.set(key, feed.at);
+      }
+      // A page handed no progress yet holds no tasks: an empty list is no news to it.
+      const text = progress.text();
+      const had = pushedProgress.get(page.id);
+      if (had !== text && !(had === undefined && progress.empty())) {
+        changed.progress = text;
+        pushedProgress.set(page.id, text);
       }
       if (!Object.keys(changed).length) continue;
       // Hand over the new copies and let t3+ pick them up now rather than at its next poll,
@@ -153,6 +184,9 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
     else if (note.what === "health") onHealth(note.problems);
     else if (note.what === "projectColor") onProjectColor(note.key, note.color);
     else if (note.what === "searchSettled") onSearchSettled(page, note.id, note.query);
+    // A task the page dismissed, or a finished one it showed for its 4 seconds: its file goes
+    // (only a file the folder's last read listed).
+    else if (note.what === "progress-dismiss") progress.dismiss(note.key);
   }
   // A search of T3's Settled shelf (the sidebar's search under it): answered to that page alone,
   // with the id it came with (the page keeps only its latest). One at a time per page: a newer
@@ -389,21 +423,25 @@ function createHub({ home, log, pages, inUse, t3Version, createFeeds }) {
       // t3Version: T3's own version ("0.1.15-nightly.20261206.5838"), for page code that follows
       // what a T3 build does (its key rules); "unknown" when the loader could not tell.
       const boot = { version: VERSION, t3Version: t3, sampleUrl: dataUrl(read("dist/sample-spectrum.svg") || ""), sampleLightUrl: dataUrl(read("dist/sample-spectrum-light.svg") || ""), feeds: feeds(), environment, update: releaseForPage(), keybindings: threadKeybindings() };
-      return { boot, feedTimes };
+      // progress: the text boot.feeds carries, recorded as handed over in delivered().
+      return { boot, feedTimes: { ...feedTimes, progress: boot.feeds.progress } };
     },
     /** The page now holds the feeds `boot()` read, as of these times. */
     delivered(id, feedTimes) {
       for (const kind of Object.keys(FEEDS)) pushed.set(`${id}:${kind}`, feedTimes[kind]);
+      if (Object.hasOwn(feedTimes, "progress")) pushedProgress.set(id, feedTimes.progress);
     },
     /** A page went away: everything kept about it goes too. */
     forget(id) {
       keysByPage.delete(id);
       searches.delete(id);
+      pushedProgress.delete(id);
       for (const kind of Object.keys(FEEDS)) pushed.delete(`${id}:${kind}`);
     },
     onNote,
     publish,
     pushFeeds,
+    progress,
     debug: () => ({ lastRun: Object.fromEntries(lastRun), running: [...running], botKeys, health: health && JSON.parse(health) }),
     get disposed() { return disposed; },
     dispose() {

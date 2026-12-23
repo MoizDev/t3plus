@@ -586,14 +586,47 @@ function spendFor(conn, threadIds) {
 /** The statements subagents() runs for each bot, prepared once per publish. */
 const subagentQueries = (conn) => ({
   latest: conn.prepare("SELECT run_id FROM orchestration_v2_projection_subagents WHERE thread_id = ? ORDER BY started_at DESC LIMIT 1"),
-  run: conn.prepare("SELECT status, payload_json FROM orchestration_v2_projection_subagents WHERE thread_id = ? AND run_id = ? ORDER BY started_at"),
+  // completed_at: when one ended, for the progress strip's times (NULL where T3's table has no such column).
+  run: conn.prepare(`SELECT status, started_at, ${hasColumn(conn, "orchestration_v2_projection_subagents", "completed_at") ? "completed_at" : "NULL AS completed_at"}, payload_json FROM orchestration_v2_projection_subagents WHERE thread_id = ? AND run_id = ? ORDER BY started_at`),
 });
+/** Whether T3's table has this column (its schema differs between versions). */
+function hasColumn(conn, table, column) {
+  try {
+    return Boolean(conn.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column));
+  } catch {
+    return false;
+  }
+}
 function subagents(queries, threadId) {
   const latest = queries.latest.get(threadId);
   if (!latest) return [];
   const rows = queries.run.all(threadId, latest.run_id);
   if (!rows.some((r) => WORKING.has(r.status))) return [];
-  return rows.slice(0, MAX_SUBAGENTS).map((r) => ({ title: plain(json(r.payload_json)?.title || "").slice(0, 60), status: String(r.status || "").slice(0, 16) }));
+  // startedAt / endedAt: the progress strip's elapsed times (and its 20 s rule).
+  const at = (v) => (typeof v === "string" && v.length <= 40 ? v : null);
+  return rows.slice(0, MAX_SUBAGENTS).map((r) => ({ title: plain(json(r.payload_json)?.title || "").slice(0, 60), status: String(r.status || "").slice(0, 16), startedAt: at(r.started_at), endedAt: at(r.completed_at) }));
+}
+
+/**
+ * The root thread of each thread id (T3's lineage: a delegated child or a
+ * subagent's thread names the thread it belongs under), for the progress strip.
+ * A thread T3 does not know, or one that is its own root, maps to itself.
+ */
+function roots(ids) {
+  const list = (Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && id.length <= 300).slice(0, 64);
+  const out = {};
+  if (!list.length) return out;
+  const conn = db();
+  try {
+    const q = conn.prepare("SELECT json_extract(payload_json, '$.lineage.rootThreadId') AS root FROM orchestration_v2_projection_threads WHERE thread_id = ?");
+    for (const id of list) {
+      const root = q.get(id)?.root;
+      out[id] = typeof root === "string" && root ? root : id;
+    }
+    return out;
+  } finally {
+    conn.close();
+  }
 }
 
 function bots(ids) {
@@ -1940,6 +1973,7 @@ const OPS = {
   home: () => publishHome(),
   projectColor: (args) => setProjectColor(args?.threadId, args?.color),
   searchSettled: (args) => searchSettled(args?.query),
+  roots: (args) => roots(args?.ids),
   // t3+ turned off or replaced: the T3 session revoked, the spend cache written as it is.
   dispose: () => {
     endSearch();

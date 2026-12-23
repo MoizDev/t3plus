@@ -1,6 +1,7 @@
 # Local data: never committed
 feeds/
 state/
+progress/
 # t3+'s copy of T3's page, built here for this Mac (inject/frontend.mjs)
 frontend/
 frontend.next/
