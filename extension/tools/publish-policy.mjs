@@ -5,7 +5,7 @@ import { inflateSync } from "node:zlib";
 // the root, and the extension it builds in extension/. Only these paths may leave
 // the private repository; anything new stays private until deliberately added here.
 const rootFiles = new Set([".gitignore", "LICENSE", "README.md", "autostart.mjs", "autostart.sh", "build-desktop.mjs", "build.sh", "service.sh", "t3plus.mjs"]);
-const rootDirectories = new Set(["inject", "launchd", "media"]);
+const rootDirectories = new Set(["inject", "launchd", "media", "t3p"]);
 const extensionFiles = new Set([".gitignore", "LICENSE", "README.md", "package.json", "package-lock.json"]);
 const extensionDirectories = new Set(["assets", "src", "test", "tools"]);
 

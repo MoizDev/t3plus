@@ -1,0 +1,13 @@
+#!/bin/sh
+# t3p: t3+'s progress helper on the PATH. Link it somewhere on the PATH, e.g.
+#   ln -sf ~/.t3plus/t3p/t3p ~/.local/bin/t3p
+# It runs progress.mjs beside it, following the link.
+self="$0"
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+exec node "$(cd "$(dirname "$self")" && pwd)/progress.mjs" "$@"
