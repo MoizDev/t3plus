@@ -52,6 +52,9 @@ const attr = (el, name, value) => {
 export function createProgressView({ doc, win = doc.defaultView, onEnded = () => {}, onDismiss = () => {}, now = () => Date.now(), reducedMotion = null, frozen = false }) {
   const h = createBuilder(doc);
   const element = h("div", { id: T3PLUS.progressId, class: "t3plus-prog", role: "group", "aria-label": "Background work", [T3PLUS.ownedAttr]: true });
+  // The rows and their "2 more", in one list: compact rows share its columns (a subgrid), so the
+  // bars line up whatever each row holds (a close button, a longer count).
+  const rowsEl = h("div", { class: "t3plus-prog-list" });
   const live = h("span", { class: "t3plus-sr-only", "aria-live": "polite" });
   const more = h("button", { type: "button", class: "t3plus-prog-more" });
   more.addEventListener("click", () => {
@@ -330,8 +333,9 @@ export function createProgressView({ doc, win = doc.defaultView, onEnded = () =>
     attr(element, "data-expanded", expanded);
     const rest = list.length - shown.length;
     setText(more, expanded ? "Show fewer" : `${rest} more`);
-    const children = [...order, ...(list.length > PROGRESS_LIMITS.visibleRows ? [more] : []), live];
-    if (children.length !== element.children.length || children.some((c, i) => element.children[i] !== c)) element.replaceChildren(...children);
+    const items = [...order, ...(list.length > PROGRESS_LIMITS.visibleRows ? [more] : [])];
+    if (items.length !== rowsEl.children.length || items.some((c, i) => rowsEl.children[i] !== c)) rowsEl.replaceChildren(...items);
+    if (element.children.length !== 2 || element.firstElementChild !== rowsEl || element.lastElementChild !== live) element.replaceChildren(rowsEl, live);
     mount();
     for (const row of rows.values()) {
       paintRow(row, t);
@@ -392,6 +396,7 @@ export function createProgressView({ doc, win = doc.defaultView, onEnded = () =>
       unpad();
       for (const row of rows.values()) if (row.hold !== null) win.clearTimeout(row.hold);
       rows.clear();
+      rowsEl.replaceChildren();
       element.replaceChildren();
     };
     if (still() || frozen) {
@@ -510,6 +515,7 @@ export function createProgressView({ doc, win = doc.defaultView, onEnded = () =>
       rows.clear();
       held.clear();
       element.remove();
+      rowsEl.replaceChildren();
       element.replaceChildren();
       unpad();
       mounted = null;

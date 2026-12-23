@@ -4323,6 +4323,11 @@ html[data-t3plus-jump-hints] [data-jump-hint]:not(.t3plus-jump-hint) {
   overscroll-behavior: contain;
 }
 
+.t3plus-prog-list {
+  display: flex;
+  flex-direction: column;
+}
+
 /* One task. Full form (the only task): a text line, then the bar across. */
 .t3plus-prog-row {
   display: grid;
@@ -4347,9 +4352,20 @@ html[data-t3plus-jump-hints] [data-jump-hint]:not(.t3plus-jump-hint) {
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
-/* Compact form (two or more tasks): one line each, the bar inline. */
-.t3plus-prog[data-compact] .t3plus-prog-row {
+/* Compact form (two or more tasks): one line each, the bar inline. The rows share the list's
+   columns (subgrid), so every bar starts and ends in the same place: the count and the close
+   button take the widest row's room in every row. */
+.t3plus-prog[data-compact] .t3plus-prog-list {
+  display: grid;
   grid-template-columns: auto minmax(0, 1fr) 7.5rem minmax(4.75rem, auto) auto;
+  column-gap: 0.5rem;
+}
+.t3plus-prog[data-compact] .t3plus-prog-row,
+.t3plus-prog[data-compact] .t3plus-prog-more {
+  grid-column: 1 / -1;
+}
+.t3plus-prog[data-compact] .t3plus-prog-row {
+  grid-template-columns: subgrid;
   grid-template-areas: "badge text bar meta close";
   padding: 0.375rem 0.75rem;
 }
@@ -4361,7 +4377,7 @@ html[data-t3plus-jump-hints] [data-jump-hint]:not(.t3plus-jump-hint) {
 }
 /* A narrow strip: compact rows drop the step name and shorten the bar, so the title keeps its room. */
 @container (max-width: 30rem) {
-  .t3plus-prog[data-compact] .t3plus-prog-row {
+  .t3plus-prog[data-compact] .t3plus-prog-list {
     grid-template-columns: auto minmax(0, 1fr) 4.5rem minmax(4.75rem, auto) auto;
   }
   .t3plus-prog[data-compact] .t3plus-prog-step {
